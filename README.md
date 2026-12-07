@@ -8,21 +8,18 @@ A non-commercial, open-source browser-based 3D action-arena fan tribute inspired
 
 ## Features
 
-- **Continuous Open-World Incursion Map:** Explore Doom's Castle, the Shattered Multiverse Rift, Incursion City Ruins, and the Colliding Earths Convergence Altar with zero loading screens.
+- **Live 3D Latveria Battleworld Showcase & AAA UI:** Translucent chamfered Latverian HUD overlaid on a live rotating 3D preview of Doctor Doom's Gothic Throne, trailing damage-drain HP bar, octagonal radar minimap, combo counter, and zero-overlap mobile controls (`390x844` + `1280x720`).
+- **Continuous Open-World Incursion Map:** Explore the Gothic Latverian Citadel (glowing emerald floor magic circles, stained-glass god-rays, banners, `doom_throne.glb`), Shattered Multiverse Rift, Incursion City Ruins, and Convergence Altar separated by glowing Stitched-Domain borders beneath the Colliding Earths skybox.
 - **6 Playable Characters (`1–6` or `Tab` Character Wheel):**
-  1. **Thor** — Stormbreaker Cleave, Boomerang Throw & Recall, Lightning AoE, Bifrost Slam, Flight
+  1. **Thor** — Mixamo-rigged 3D model, Stormbreaker Cleave, Boomerang Throw & Recall, Lightning AoE, Bifrost Slam, Flight
   2. **Captain America** — Vibranium Bash, Shield Ricochet, Aegis Burst, Assemble Shockwave
-  3. **Magneto** — Ferrous Lance, Magnetic Pull (disrupts Doom's Mask Resonance), Polarity Field, He Is Extinction, Flight
+  3. **Magneto** — Ferrous Lance, Magnetic Pull (lifts & hurls interactive metal crates + disrupts Doom's Mask Resonance), Polarity Field, He Is Extinction, Flight
   4. **Cyclops** — Optic Snap Shot, Continuous Optic Blast (hold `Q`), Ricochet Sweep, Full-Aperture Mega Beam
   5. **Shang-Chi** — Ten Rings Strike, Rings Chain Launch, Whirlwind Guard, Dragon Spiral Shockwave
-  6. **Doctor Doom** — Latverian Arcane Bolt, Kirby-Crackle Barrage, Arcane Sovereign Shield, Doomsday Singularity, Flight
-- **4 Trailer-Inspired Missions:**
-  1. *The Throne Room Clash* (Doom's Castle)
-  2. *He Is Extinction* (Shattered Multiverse Rift)
-  3. *Sentinel & Doombot Swarm* (Incursion City Ruins)
-  4. *The Incursion Climax* (Convergence Altar with AI Allies)
-- **8GB RAM & Mobile Optimization:** Low/High graphics presets, object-pooled VFX & projectiles, instanced ruins/debris, single `1024x1024` shadow light, and responsive Free Fire-style touch controls.
-- **Zero-404 2-Layer Asset Pipeline:** Immediately playable with stylized articulated 3D rigs and Web Audio procedural SFX/music, with manifest-driven Layer 2 drop-in support in `public/assets-manifest.json`.
+  6. **Doctor Doom** — Mixamo-rigged 3D model, Latverian Arcane Bolt, Kirby-Crackle Barrage, Arcane Sovereign Shield, Doomsday Singularity, Flight
+- **Visceral Combat Feel & Cinematics:** 40ms/65ms hit-stop, pooled floating damage numbers, camera trauma shake, jagged lightning & shield-shatter crystal VFX, interactive throwable metal crates, destructible cover, and 2.3s mission intro cinematic pans (`[Space]` skip).
+- **8GB RAM & Mobile Optimization:** Low/High graphics presets, object-pooled VFX & projectiles, instanced terrain props, `ACESFilmicToneMapping` + procedural `<Environment>` IBL, and Free Fire-style mobile touch controls.
+- **Zero-404 2-Layer Asset & Audio Pipeline:** Manifest-driven `.glb` loader (`public/assets-manifest.json`) with Mixamo bone animation, automatic `Box3` grounding, stylized articulated rig fallbacks, and layered Web Audio synthesis + Howler.js support.
 
 ---
 
@@ -31,13 +28,13 @@ A non-commercial, open-source browser-based 3D action-arena fan tribute inspired
 ### Desktop
 - **Move:** `W A S D` / Arrow Keys
 - **Camera:** Click canvas for Pointer Lock + Mouse Move
-- **Jump / Fly:** `Space` (Double-tap `Space` to toggle flight on Thor, Magneto, Doctor Doom)
+- **Jump / Fly:** `Space` (Double-tap `Space` or `V` to toggle flight on Thor, Magneto, Doctor Doom)
 - **Basic Attack:** `Left Click`
 - **Block / Dodge:** `Right Click` (Block) / `Shift` (Dodge Dash)
 - **Powers:** `Q` (Power 1), `E` (Power 2), `R` (Ultimate)
 - **Switch Hero:** `1–6` or `Tab` (Character Wheel)
 - **Start Nearby Mission:** `F` (or walk into beacon core)
-- **Pause:** `Esc`
+- **Skip Cinematic / Pause:** `Space` (skip intro) / `Esc` (pause)
 
 ### Mobile Touch
 - Auto-detected on touch screens (or toggle **Controls: Mobile** on the Main Menu):
@@ -57,4 +54,10 @@ npm run build      # Production build
 ```
 
 ### Adding Layer-2 `.glb` Models or `.mp3` Audio
-Drop compressed Draco `.glb` files into `public/models/...` or `.mp3` files into `public/audio/...` and register their paths in `public/assets-manifest.json`. Any unregistered entries automatically use the Layer-1 articulated 3D rigs and Web Audio synthesizer with zero 404 errors.
+Drop compressed `.glb` files into `public/models/...` or `.mp3` files into `public/audio/...` and register their paths in `public/assets-manifest.json`. Any unregistered entries automatically use the Layer-1 articulated 3D rigs and Web Audio synthesizer with zero 404 errors.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

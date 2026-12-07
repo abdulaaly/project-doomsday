@@ -16,6 +16,9 @@ const TELEMETRY_INTERVAL_SEC = 0.1;
 const FPS_SAMPLE_INTERVAL_SEC = 0.5;
 const ARENA_BOUND = WORLD_HALF_EXTENT - 2;
 
+const _cinCamTarget = new THREE.Vector3();
+const _cinLookGoal = new THREE.Vector3();
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -51,6 +54,8 @@ export function PlayerController() {
   const fpsTimerRef = useRef(0);
   const frameCountRef = useRef(0);
   const shakeTimeRef = useRef(0);
+  const cinLookTargetRef = useRef(new THREE.Vector3(0, 2, 0));
+  const wasCinematicRef = useRef(false);
 
   const rayRef = useRef<InstanceType<typeof rapier.Ray> | null>(null);
 
@@ -98,6 +103,11 @@ export function PlayerController() {
       const store = useGameStore.getState();
       if (store.screen !== 'playing' || store.characterWheelOpen) return;
 
+      if (store.cinematic?.active) {
+        store.endCinematic();
+        return;
+      }
+
       if (e.button === 0) {
         inputState.basicQueued = true;
         if (
@@ -134,10 +144,23 @@ export function PlayerController() {
       }
     };
 
+    const onCinematicSkipKey = (e: KeyboardEvent) => {
+      if (isEditableElement(e.target)) return;
+      const store = useGameStore.getState();
+      if (store.screen === 'playing' && store.cinematic?.active) {
+        if (e.code === 'Space' || e.code === 'Escape' || e.key === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          store.endCinematic();
+        }
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableElement(e.target)) return;
       const store = useGameStore.getState();
       if (store.screen !== 'playing') return;
+      if (store.cinematic?.active) return;
 
       const code = e.code;
 
@@ -250,6 +273,7 @@ export function PlayerController() {
     domElement.addEventListener('mousedown', onMouseDown);
     domElement.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('keydown', onCinematicSkipKey, { capture: true });
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', clearHeldInputs);
@@ -260,6 +284,7 @@ export function PlayerController() {
       domElement.removeEventListener('mousedown', onMouseDown);
       domElement.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('keydown', onCinematicSkipKey, { capture: true });
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearHeldInputs);
@@ -290,21 +315,6 @@ export function PlayerController() {
       if (Math.abs(vel.x) > 0.01 || Math.abs(vel.z) > 0.01) {
         body.setLinvel({ x: 0, y: vel.y, z: 0 }, true);
       }
-      const pos = body.translation();
-      const camYaw = inputState.cameraYaw;
-      const camFwdX = -Math.sin(camYaw);
-      const camFwdZ = -Math.cos(camYaw);
-      const cosP = Math.cos(inputState.cameraPitch);
-      const sinP = Math.sin(inputState.cameraPitch);
-      const dist = 6.8;
-      const targetY = pos.y + 0.65;
-      const camY = Math.max(0.8, targetY + sinP * dist);
-      camera.position.set(
-        pos.x - camFwdX * cosP * dist,
-        camY,
-        pos.z - camFwdZ * cosP * dist
-      );
-      camera.lookAt(pos.x, targetY, pos.z);
       return;
     }
 
@@ -324,7 +334,7 @@ export function PlayerController() {
       store.regenEnergy(dt);
     }
 
-    // Consume look deltas
+    // Consume look deltas (never frozen by hit-stop!)
     if (inputState.lookDeltaX !== 0 || inputState.lookDeltaY !== 0) {
       const sensitivity = 0.0024;
       inputState.cameraYaw -= inputState.lookDeltaX * sensitivity;
@@ -339,6 +349,44 @@ export function PlayerController() {
 
     let pos = body.translation();
     const vel = body.linvel();
+
+    // Cinematic Intro Camera Pan override
+    if (store.cinematic?.active) {
+      const cin = store.cinematic;
+      if (!wasCinematicRef.current) {
+        wasCinematicRef.current = true;
+        cinLookTargetRef.current.set(pos.x, pos.y + 0.65, pos.z);
+      }
+      body.setLinvel({ x: 0, y: Math.min(0, vel.y), z: 0 }, true);
+      inputState.jumpQueued = false;
+      inputState.dodgeQueued = false;
+      inputState.flyToggleQueued = false;
+      inputState.basicQueued = false;
+      inputState.power1Queued = false;
+      inputState.power2Queued = false;
+      inputState.ultimateQueued = false;
+
+      if (animRef.current !== 'idle') {
+        animRef.current = 'idle';
+        setAnimState('idle');
+      }
+
+      const camAlpha = 1 - Math.exp(-3.4 * dt);
+      _cinCamTarget.set(cin.cameraPos[0], cin.cameraPos[1], cin.cameraPos[2]);
+      _cinLookGoal.set(cin.lookAt[0], cin.lookAt[1], cin.lookAt[2]);
+      camera.position.lerp(_cinCamTarget, camAlpha);
+      cinLookTargetRef.current.lerp(_cinLookGoal, camAlpha);
+      camera.lookAt(cinLookTargetRef.current);
+
+      store.tickCinematic(dt);
+      return;
+    }
+    wasCinematicRef.current = false;
+
+    const isHitStopped = store.tickHitStop(dt);
+    if (!isHitStopped) {
+      store.tickCombo(dt);
+    }
 
     // Recover if player falls beneath the world
     if (pos.y < -25) {
@@ -370,166 +418,176 @@ export function PlayerController() {
     let isFlying = store.isFlying;
     let nextVy = vel.y;
 
-    if (inputState.flyToggleQueued) {
-      inputState.flyToggleQueued = false;
-      if (def.canFly) {
-        isFlying = !isFlying;
-        store.setFlightState(isFlying);
-        if (isFlying && nextVy < 3.5) {
-          nextVy = 5.0;
+    if (isHitStopped) {
+      // Freeze hero body & attack timers during 40ms impact hit-stop while keeping camera look alive
+      body.setGravityScale(0, true);
+      body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    } else {
+      if (inputState.flyToggleQueued) {
+        inputState.flyToggleQueued = false;
+        if (def.canFly) {
+          isFlying = !isFlying;
+          store.setFlightState(isFlying);
+          if (isFlying && nextVy < 3.5) {
+            nextVy = 5.0;
+          }
         }
       }
-    }
 
-    if (isFlying && !def.canFly) {
-      isFlying = false;
-      store.setFlightState(false);
-    }
-
-    body.setGravityScale(isFlying ? 0 : 1, true);
-
-    if (inputState.jumpQueued) {
-      inputState.jumpQueued = false;
-      if (!isFlying && isGrounded) {
-        nextVy = 9.8;
-        emitSound('jump');
+      if (isFlying && !def.canFly) {
+        isFlying = false;
+        store.setFlightState(false);
       }
-    }
 
-    const keys = inputState.keysDown;
-    if (isFlying) {
-      if (inputState.jumpHeld) {
-        nextVy = 8.2;
-      } else if (keys.has('ControlLeft') || keys.has('ControlRight') || keys.has('KeyC')) {
-        nextVy = -7.5;
+      body.setGravityScale(isFlying ? 0 : 1, true);
+
+      if (inputState.jumpQueued) {
+        inputState.jumpQueued = false;
+        if (!isFlying && isGrounded) {
+          nextVy = 9.8;
+          emitSound('jump');
+        }
+      }
+
+      const keys = inputState.keysDown;
+      if (isFlying) {
+        if (inputState.jumpHeld) {
+          nextVy = 8.2;
+        } else if (keys.has('ControlLeft') || keys.has('ControlRight') || keys.has('KeyC')) {
+          nextVy = -7.5;
+        } else {
+          nextVy = vel.y * 0.84;
+        }
+      }
+
+      // Horizontal movement input (keyboard + virtual joystick fallback)
+      const kbX =
+        (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
+        (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+      const kbY =
+        (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
+        (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+
+      let inX = kbX !== 0 || kbY !== 0 ? kbX : inputState.moveX;
+      let inY = kbX !== 0 || kbY !== 0 ? kbY : inputState.moveY;
+      const inLen = Math.hypot(inX, inY);
+      if (inLen > 1) {
+        inX /= inLen;
+        inY /= inLen;
+      }
+
+      const camYaw = inputState.cameraYaw;
+      const camFwdX = -Math.sin(camYaw);
+      const camFwdZ = -Math.cos(camYaw);
+      const camRightX = Math.cos(camYaw);
+      const camRightZ = -Math.sin(camYaw);
+
+      const moveWorldX = camFwdX * inY + camRightX * inX;
+      const moveWorldZ = camFwdZ * inY + camRightZ * inX;
+      const moveLen = Math.hypot(moveWorldX, moveWorldZ);
+
+      // Dodge dash cooldown & trigger
+      if (dodgeCooldownRef.current > 0) {
+        dodgeCooldownRef.current = Math.max(0, dodgeCooldownRef.current - dt);
+      }
+      if (dodgeTimerRef.current > 0) {
+        dodgeTimerRef.current = Math.max(0, dodgeTimerRef.current - dt);
+      }
+      if (inputState.dodgeQueued) {
+        inputState.dodgeQueued = false;
+        if (dodgeCooldownRef.current <= 0) {
+          dodgeTimerRef.current = 0.22;
+          dodgeCooldownRef.current = 0.75;
+          if (moveLen > 0.05) {
+            dodgeDirXRef.current = moveWorldX / moveLen;
+            dodgeDirZRef.current = moveWorldZ / moveLen;
+          } else {
+            dodgeDirXRef.current = camFwdX;
+            dodgeDirZRef.current = camFwdZ;
+          }
+          emitSound('dodge');
+        }
+      }
+
+      let targetVx: number;
+      let targetVz: number;
+
+      if (dodgeTimerRef.current > 0) {
+        const dodgeSpeed = 24;
+        targetVx = dodgeDirXRef.current * dodgeSpeed;
+        targetVz = dodgeDirZRef.current * dodgeSpeed;
       } else {
-        nextVy = vel.y * 0.84;
+        let speed = def.moveSpeed;
+        if (isFlying) speed *= 1.3;
+        if (inputState.blockHeld) speed *= 0.55;
+        targetVx = moveWorldX * speed;
+        targetVz = moveWorldZ * speed;
       }
-    }
 
-    // Horizontal movement input (keyboard + virtual joystick fallback)
-    const kbX =
-      (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) -
-      (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-    const kbY =
-      (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) -
-      (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+      body.setLinvel({ x: targetVx, y: nextVy, z: targetVz }, true);
 
-    let inX = kbX !== 0 || kbY !== 0 ? kbX : inputState.moveX;
-    let inY = kbX !== 0 || kbY !== 0 ? kbY : inputState.moveY;
-    const inLen = Math.hypot(inX, inY);
-    if (inLen > 1) {
-      inX /= inLen;
-      inY /= inLen;
+      // Visual facing & inputState forward vector
+      const isAimingOrCombat =
+        inputState.attackAnimTimer > 0 ||
+        inputState.beamHeld ||
+        inputState.blockHeld ||
+        inputState.basicQueued ||
+        inputState.power1Queued ||
+        inputState.power2Queued ||
+        inputState.ultimateQueued;
+
+      if (isAimingOrCombat) {
+        const aimYaw = Math.atan2(camFwdX, camFwdZ);
+        const diff = shortestAngleDiff(visualYawRef.current, aimYaw);
+        visualYawRef.current += diff * (1 - Math.exp(-24 * dt));
+      } else if (moveLen > 0.05) {
+        const moveYaw = Math.atan2(moveWorldX, moveWorldZ);
+        const diff = shortestAngleDiff(visualYawRef.current, moveYaw);
+        visualYawRef.current += diff * (1 - Math.exp(-14 * dt));
+      }
+
+      if (visualRef.current) {
+        visualRef.current.rotation.y = visualYawRef.current;
+      }
+
+      inputState.playerWorldPos[0] = pos.x;
+      inputState.playerWorldPos[1] = pos.y;
+      inputState.playerWorldPos[2] = pos.z;
+
+      inputState.playerForward[0] = Math.sin(visualYawRef.current);
+      inputState.playerForward[1] = 0;
+      inputState.playerForward[2] = Math.cos(visualYawRef.current);
+
+      // Animation state resolution
+      if (inputState.attackAnimTimer > 0) {
+        inputState.attackAnimTimer = Math.max(0, inputState.attackAnimTimer - dt);
+      }
+
+      let nextAnim: AnimState;
+      if (inputState.attackAnimTimer > 0 || inputState.beamHeld) {
+        nextAnim = 'attack';
+      } else if (inputState.blockHeld) {
+        nextAnim = 'block';
+      } else if (isFlying) {
+        nextAnim = 'fly';
+      } else if (!isGrounded) {
+        nextAnim = 'jump';
+      } else if (moveLen > 0.08) {
+        nextAnim = 'run';
+      } else {
+        nextAnim = 'idle';
+      }
+
+      inputState.activeAnimState = nextAnim;
+      if (nextAnim !== animRef.current) {
+        animRef.current = nextAnim;
+        setAnimState(nextAnim);
+      }
     }
 
     const camYaw = inputState.cameraYaw;
     const camFwdX = -Math.sin(camYaw);
     const camFwdZ = -Math.cos(camYaw);
-    const camRightX = Math.cos(camYaw);
-    const camRightZ = -Math.sin(camYaw);
-
-    const moveWorldX = camFwdX * inY + camRightX * inX;
-    const moveWorldZ = camFwdZ * inY + camRightZ * inX;
-    const moveLen = Math.hypot(moveWorldX, moveWorldZ);
-
-    // Dodge dash cooldown & trigger
-    if (dodgeCooldownRef.current > 0) {
-      dodgeCooldownRef.current = Math.max(0, dodgeCooldownRef.current - dt);
-    }
-    if (dodgeTimerRef.current > 0) {
-      dodgeTimerRef.current = Math.max(0, dodgeTimerRef.current - dt);
-    }
-    if (inputState.dodgeQueued) {
-      inputState.dodgeQueued = false;
-      if (dodgeCooldownRef.current <= 0) {
-        dodgeTimerRef.current = 0.22;
-        dodgeCooldownRef.current = 0.75;
-        if (moveLen > 0.05) {
-          dodgeDirXRef.current = moveWorldX / moveLen;
-          dodgeDirZRef.current = moveWorldZ / moveLen;
-        } else {
-          dodgeDirXRef.current = camFwdX;
-          dodgeDirZRef.current = camFwdZ;
-        }
-        emitSound('dodge');
-      }
-    }
-
-    let targetVx: number;
-    let targetVz: number;
-
-    if (dodgeTimerRef.current > 0) {
-      const dodgeSpeed = 24;
-      targetVx = dodgeDirXRef.current * dodgeSpeed;
-      targetVz = dodgeDirZRef.current * dodgeSpeed;
-    } else {
-      let speed = def.moveSpeed;
-      if (isFlying) speed *= 1.3;
-      if (inputState.blockHeld) speed *= 0.55;
-      targetVx = moveWorldX * speed;
-      targetVz = moveWorldZ * speed;
-    }
-
-    body.setLinvel({ x: targetVx, y: nextVy, z: targetVz }, true);
-
-    // Visual facing & inputState forward vector
-    const isAimingOrCombat =
-      inputState.attackAnimTimer > 0 ||
-      inputState.beamHeld ||
-      inputState.blockHeld ||
-      inputState.basicQueued ||
-      inputState.power1Queued ||
-      inputState.power2Queued ||
-      inputState.ultimateQueued;
-
-    if (isAimingOrCombat) {
-      const aimYaw = Math.atan2(camFwdX, camFwdZ);
-      const diff = shortestAngleDiff(visualYawRef.current, aimYaw);
-      visualYawRef.current += diff * (1 - Math.exp(-24 * dt));
-    } else if (moveLen > 0.05) {
-      const moveYaw = Math.atan2(moveWorldX, moveWorldZ);
-      const diff = shortestAngleDiff(visualYawRef.current, moveYaw);
-      visualYawRef.current += diff * (1 - Math.exp(-14 * dt));
-    }
-
-    if (visualRef.current) {
-      visualRef.current.rotation.y = visualYawRef.current;
-    }
-
-    inputState.playerWorldPos[0] = pos.x;
-    inputState.playerWorldPos[1] = pos.y;
-    inputState.playerWorldPos[2] = pos.z;
-
-    inputState.playerForward[0] = Math.sin(visualYawRef.current);
-    inputState.playerForward[1] = 0;
-    inputState.playerForward[2] = Math.cos(visualYawRef.current);
-
-    // Animation state resolution
-    if (inputState.attackAnimTimer > 0) {
-      inputState.attackAnimTimer = Math.max(0, inputState.attackAnimTimer - dt);
-    }
-
-    let nextAnim: AnimState;
-    if (inputState.attackAnimTimer > 0 || inputState.beamHeld) {
-      nextAnim = 'attack';
-    } else if (inputState.blockHeld) {
-      nextAnim = 'block';
-    } else if (isFlying) {
-      nextAnim = 'fly';
-    } else if (!isGrounded) {
-      nextAnim = 'jump';
-    } else if (moveLen > 0.08) {
-      nextAnim = 'run';
-    } else {
-      nextAnim = 'idle';
-    }
-
-    inputState.activeAnimState = nextAnim;
-    if (nextAnim !== animRef.current) {
-      animRef.current = nextAnim;
-      setAnimState(nextAnim);
-    }
 
     // Throttled store telemetry (~10 Hz)
     telemetryTimerRef.current += dt;

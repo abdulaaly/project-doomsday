@@ -1,11 +1,18 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { WORLD_HALF_EXTENT } from '../data/missions';
 import { inputState } from '../input/inputState';
 import { useGameStore } from '../store/useGameStore';
-import { emitSound, emitVfx, registerTargetable } from '../combat/combatEvents';
-import type { MissionId } from '../types/game';
+import {
+  emitDamageNumber,
+  emitSound,
+  emitVfx,
+  emitVoice,
+  registerTargetable,
+} from '../combat/combatEvents';
+import { CharacterModel } from './CharacterModel';
+import type { AnimState, MissionId } from '../types/game';
 
 const BOSS_BOLT_POOL_SIZE = 12;
 
@@ -33,6 +40,8 @@ interface BossRuntime {
   vel: [number, number, number];
   yaw: number;
   hitFlashTimer: number;
+  attackAnimTimer: number;
+  isMoving: boolean;
   volleyCooldown: number;
   slamCooldown: number;
   slamTelegraphTimer: number;
@@ -45,6 +54,9 @@ interface BossRuntime {
 }
 
 export function BossDoomAI() {
+  const [bossAnimState, setBossAnimState] = useState<AnimState>('idle');
+  const bossAnimRef = useRef<AnimState>('idle');
+
   const boss = useRef<BossRuntime>({
     active: false,
     defeated: false,
@@ -61,6 +73,8 @@ export function BossDoomAI() {
     vel: [0, 0, 0],
     yaw: 0,
     hitFlashTimer: 0,
+    attackAnimTimer: 0,
+    isMoving: false,
     volleyCooldown: 1.8,
     slamCooldown: 3.0,
     slamTelegraphTimer: 0,
@@ -84,11 +98,13 @@ export function BossDoomAI() {
   const boltCursor = useRef(0);
 
   const bossGroupRef = useRef<THREE.Group | null>(null);
-  const bodyMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const shieldMeshRef = useRef<THREE.Mesh | null>(null);
   const maskRingRef = useRef<THREE.Mesh | null>(null);
   const slamRingRef = useRef<THREE.Mesh | null>(null);
   const stunHaloRef = useRef<THREE.Mesh | null>(null);
+  const phase2AuraRef = useRef<THREE.Group | null>(null);
+  const phase2InnerRingRef = useRef<THREE.Mesh | null>(null);
+  const phase2OuterRingRef = useRef<THREE.Mesh | null>(null);
   const orb1Ref = useRef<THREE.Mesh | null>(null);
   const orb2Ref = useRef<THREE.Mesh | null>(null);
 
@@ -99,6 +115,7 @@ export function BossDoomAI() {
   const boltIndices = useMemo(() => Array.from({ length: BOSS_BOLT_POOL_SIZE }, (_, i) => i), []);
   const wasBossActiveRef = useRef(false);
   const lastMissionRef = useRef<MissionId | null>(null);
+  const prevMissionVoiceRef = useRef<MissionId | null>(null);
 
   useEffect(() => {
     const runtime = boss.current;
@@ -111,8 +128,20 @@ export function BossDoomAI() {
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
     const store = useGameStore.getState();
-    const { screen, activeMission, bossState } = store;
+    const { screen, activeMission, bossState, hitStopTimer, cinematic } = store;
     const b = boss.current;
+    const isHitStopped = hitStopTimer > 0;
+    const isCinematic = Boolean(cinematic?.active);
+
+    // Emit victory voice cue whenever any mission transitions to completed
+    if (
+      prevMissionVoiceRef.current !== null &&
+      activeMission === null &&
+      store.missionStatuses[prevMissionVoiceRef.current] === 'completed'
+    ) {
+      emitVoice('voice-victory');
+    }
+    prevMissionVoiceRef.current = activeMission;
 
     const clearBolts = () => {
       for (let i = 0; i < BOSS_BOLT_POOL_SIZE; i++) {
@@ -129,7 +158,7 @@ export function BossDoomAI() {
       isPull = false
     ) => {
       if (!b.active || b.defeated) return;
-      b.hitFlashTimer = 0.13;
+      b.hitFlashTimer = 0.14;
 
       if (isPull) {
         if (b.maskResonanceActive) {
@@ -145,6 +174,7 @@ export function BossDoomAI() {
             shake: 0.65,
           });
           emitSound('shield-break');
+          useGameStore.getState().triggerHitStop(0.065);
           useGameStore.getState().setBanner('MASK RESONANCE DISRUPTED — DOOM STUNNED!');
           b.forceSync = true;
         }
@@ -176,6 +206,7 @@ export function BossDoomAI() {
             shake: 0.72,
           });
           emitSound('shield-break');
+          useGameStore.getState().triggerHitStop(0.065);
           useGameStore.getState().setBanner('ARCANE SHIELD SHATTERED — DOOM STUNNED!');
           b.forceSync = true;
         }
@@ -184,21 +215,43 @@ export function BossDoomAI() {
         b.hp = Math.max(0, b.hp - hpDmg);
       }
 
+      // Dramatic Phase 2 transition (< 50% HP)
       if (b.hp > 0 && b.hp < b.maxHp * 0.5 && b.phase < 2) {
         b.phase = 2;
+        emitVoice('voice-doom-phase');
         emitVfx({
-          kind: 'crackle',
+          kind: 'shield-break',
           origin: [b.pos[0], b.pos[1] + 0.6, b.pos[2]],
-          color: '#4ade80',
-          scale: 2.5,
-          duration: 0.55,
-          shake: 0.45,
+          color: '#22c55e',
+          scale: 3.6,
+          duration: 0.75,
+          shake: 0.65,
         });
+        emitVfx({
+          kind: 'lightning',
+          origin: [b.pos[0], b.pos[1] + 0.8, b.pos[2]],
+          color: '#4ade80',
+          scale: 2.2,
+          duration: 0.5,
+        });
+        emitSound('shield-break');
+        useGameStore.getState().triggerHitStop(0.065);
+        inputState.cameraTrauma = Math.min(1.5, inputState.cameraTrauma + 0.65);
         useGameStore.getState().setBanner('PHASE 2 — DOOM UNLEASHES EMPEROR SORCERY!');
         b.forceSync = true;
       }
+
+      // Phase 3 transition (< 25% HP)
       if (b.hp > 0 && b.hp < b.maxHp * 0.25 && b.phase < 3) {
         b.phase = 3;
+        emitVfx({
+          kind: 'ring',
+          origin: [b.pos[0], 0.2, b.pos[2]],
+          color: '#4ade80',
+          scale: 4.5,
+          duration: 0.65,
+          shake: 0.5,
+        });
         b.forceSync = true;
       }
 
@@ -223,6 +276,7 @@ export function BossDoomAI() {
         emitSound('shield-break');
 
         const latest = useGameStore.getState();
+        latest.triggerHitStop(0.065);
         latest.addScore(500);
         latest.updateBossState({
           hp: 0,
@@ -269,6 +323,8 @@ export function BossDoomAI() {
       b.vel[1] = 0;
       b.vel[2] = 0;
       b.hitFlashTimer = 0;
+      b.attackAnimTimer = 0;
+      b.isMoving = false;
       b.volleyCooldown = 1.6;
       b.slamCooldown = 3.2;
       b.slamTelegraphTimer = 0;
@@ -279,11 +335,17 @@ export function BossDoomAI() {
       b.capStrikeTimer = 1.4;
       clearBolts();
 
+      if (activeMission === 'throne-clash') {
+        emitVoice('voice-doom-intro');
+      } else if (activeMission === 'he-is-extinction') {
+        emitVoice('voice-magneto-extinction');
+      }
+
       b.unregister = registerTargetable({
         id: 'boss-doom',
         kind: 'boss-doom',
         position: b.pos,
-        radius: 1.85,
+        radius: 1.95,
         applyDamage: applyBossDamage,
       });
     } else if (justDeactivated) {
@@ -306,8 +368,13 @@ export function BossDoomAI() {
     }
 
     if (grp) grp.visible = true;
-    if (b.hitFlashTimer > 0) {
-      b.hitFlashTimer = Math.max(0, b.hitFlashTimer - dt);
+    const simDt = isHitStopped ? 0 : dt;
+
+    if (b.hitFlashTimer > 0 && simDt > 0) {
+      b.hitFlashTimer = Math.max(0, b.hitFlashTimer - simDt);
+    }
+    if (b.attackAnimTimer > 0 && simDt > 0) {
+      b.attackAnimTimer = Math.max(0, b.attackAnimTimer - simDt);
     }
 
     const px = inputState.playerWorldPos[0];
@@ -331,31 +398,35 @@ export function BossDoomAI() {
       slot.vel[2] = dirZ * speed;
     };
 
-    if (screen === 'playing') {
+    b.isMoving = false;
+
+    if (screen === 'playing' && !isCinematic && simDt > 0) {
       const dx = px - b.pos[0];
       const dy = py + 0.5 - (b.pos[1] + 0.6);
       const dz = pz - b.pos[2];
       const distToPlayer = Math.hypot(dx, dz);
 
       if (b.stunnedTimer > 0) {
-        b.stunnedTimer = Math.max(0, b.stunnedTimer - dt);
+        b.stunnedTimer = Math.max(0, b.stunnedTimer - simDt);
         b.slamTelegraphTimer = 0;
       } else {
         b.yaw = Math.atan2(dx, dz);
-        b.volleyCooldown -= dt;
-        b.slamCooldown -= dt;
+        b.volleyCooldown -= simDt;
+        b.slamCooldown -= simDt;
         if (b.phase >= 2) {
-          b.blinkCooldown -= dt;
+          b.blinkCooldown -= simDt;
         }
 
         // 1. Melee Shockwave Slam when player is close
         if (b.slamTelegraphTimer > 0) {
-          b.slamTelegraphTimer -= dt;
+          b.slamTelegraphTimer -= simDt;
+          b.attackAnimTimer = Math.max(b.attackAnimTimer, 0.2);
           if (b.slamTelegraphTimer <= 0) {
             b.slamCooldown = b.phase >= 2 ? 3.5 : 4.8;
+            b.attackAnimTimer = 0.45;
             emitVfx({
               kind: 'ring',
-              origin: [b.pos[0], b.pos[1] - 0.6, b.pos[2]],
+              origin: [b.pos[0], 0.12, b.pos[2]],
               color: '#22c55e',
               scale: 4.8,
               duration: 0.55,
@@ -403,6 +474,7 @@ export function BossDoomAI() {
           emitSound('doom-magic');
         } else if (b.volleyCooldown <= 0 && distToPlayer < 85) {
           // 3. Green Kirby-crackle bolt volley
+          b.attackAnimTimer = 0.4;
           const boltCount = b.phase >= 2 ? 5 : 3;
           const totalLen = Math.max(0.1, Math.hypot(dx, dy, dz));
           const baseX = dx / totalLen;
@@ -429,10 +501,20 @@ export function BossDoomAI() {
           emitSound('doom-magic');
           b.volleyCooldown = b.phase >= 2 ? 2.1 : 2.8;
         } else if (distToPlayer > 12 && distToPlayer < 85) {
-          // Stride/hover toward player while staying near arena
           const inv = 1 / Math.max(0.01, distToPlayer);
-          const nx = b.pos[0] + dx * inv * 3.6 * dt;
-          const nz = b.pos[2] + dz * inv * 3.6 * dt;
+          const nx = b.pos[0] + dx * inv * 3.6 * simDt;
+          const nz = b.pos[2] + dz * inv * 3.6 * simDt;
+          if (Math.hypot(nx - b.homePos[0], nz - b.homePos[2]) < 28) {
+            b.pos[0] = nx;
+            b.pos[2] = nz;
+            b.isMoving = true;
+          }
+        } else if (distToPlayer < 2.6 && distToPlayer > 0.01) {
+          // Maintain melee standoff so Doom's model & arcane shield never clip the player camera
+          const inv = 1 / distToPlayer;
+          const push = (2.6 - distToPlayer) * 4.5 * simDt;
+          const nx = b.pos[0] - dx * inv * push;
+          const nz = b.pos[2] - dz * inv * push;
           if (Math.hypot(nx - b.homePos[0], nz - b.homePos[2]) < 28) {
             b.pos[0] = nx;
             b.pos[2] = nz;
@@ -441,9 +523,9 @@ export function BossDoomAI() {
       }
 
       // Apply knockback/pull velocity damping
-      b.pos[0] += b.vel[0] * dt;
-      b.pos[2] += b.vel[2] * dt;
-      const damp = Math.exp(-7 * dt);
+      b.pos[0] += b.vel[0] * simDt;
+      b.pos[2] += b.vel[2] * simDt;
+      const damp = Math.exp(-7 * simDt);
       b.vel[0] *= damp;
       b.vel[2] *= damp;
 
@@ -460,15 +542,15 @@ export function BossDoomAI() {
           if (bGrp.visible) bGrp.visible = false;
           continue;
         }
-        slot.age += dt;
+        slot.age += simDt;
         if (slot.age >= slot.maxAge) {
           slot.active = false;
           bGrp.visible = false;
           continue;
         }
-        slot.pos[0] += slot.vel[0] * dt;
-        slot.pos[1] += slot.vel[1] * dt;
-        slot.pos[2] += slot.vel[2] * dt;
+        slot.pos[0] += slot.vel[0] * simDt;
+        slot.pos[1] += slot.vel[1] * simDt;
+        slot.pos[2] += slot.vel[2] * simDt;
 
         const bdx = px - slot.pos[0];
         const bdy = py + 0.5 - slot.pos[1];
@@ -491,8 +573,8 @@ export function BossDoomAI() {
 
         bGrp.visible = true;
         bGrp.position.set(slot.pos[0], slot.pos[1], slot.pos[2]);
-        bGrp.rotation.y += 12 * dt;
-        bGrp.rotation.x += 9 * dt;
+        bGrp.rotation.y += 12 * simDt;
+        bGrp.rotation.x += 9 * simDt;
       }
 
       // Mission 4 AI Allies (Thor & Cap)
@@ -503,16 +585,16 @@ export function BossDoomAI() {
           const tAngle = elapsed * 0.72;
           const tx = b.pos[0] + Math.cos(tAngle) * 8.5;
           const tz = b.pos[2] + Math.sin(tAngle) * 8.5;
-          const ty = b.pos[1] + 1.2 + Math.sin(elapsed * 2.8) * 0.45;
+          const ty = 1.2 + Math.sin(elapsed * 2.8) * 0.45;
           allyThorRef.current.position.set(tx, ty, tz);
           allyThorRef.current.rotation.y = Math.atan2(b.pos[0] - tx, b.pos[2] - tz);
 
-          b.thorStrikeTimer -= dt;
+          b.thorStrikeTimer -= simDt;
           if (b.thorStrikeTimer <= 0) {
             b.thorStrikeTimer = 3.1;
             emitVfx({
               kind: 'lightning',
-              origin: [tx, ty + 0.6, tz],
+              origin: [tx, ty + 1.2, tz],
               target: [b.pos[0], b.pos[1] + 0.4, b.pos[2]],
               color: '#38bdf8',
               scale: 1.2,
@@ -521,6 +603,11 @@ export function BossDoomAI() {
             });
             emitSound('thunder');
             applyBossDamage(14, 1.4);
+            emitDamageNumber({
+              amount: 14,
+              position: [b.pos[0], b.pos[1] + 1.4, b.pos[2]],
+              color: '#38bdf8',
+            });
           }
         }
       }
@@ -531,16 +618,15 @@ export function BossDoomAI() {
           const cAngle = elapsed * 0.85 + Math.PI;
           const cx = b.pos[0] + Math.cos(cAngle) * 7.2;
           const cz = b.pos[2] + Math.sin(cAngle) * 7.2;
-          const cy = b.pos[1] - 0.1;
-          allyCapRef.current.position.set(cx, cy, cz);
+          allyCapRef.current.position.set(cx, 0, cz);
           allyCapRef.current.rotation.y = Math.atan2(b.pos[0] - cx, b.pos[2] - cz);
 
-          b.capStrikeTimer -= dt;
+          b.capStrikeTimer -= simDt;
           if (b.capStrikeTimer <= 0) {
             b.capStrikeTimer = 2.7;
             emitVfx({
               kind: 'beam',
-              origin: [cx, cy + 0.5, cz],
+              origin: [cx, 1.2, cz],
               target: [b.pos[0], b.pos[1] + 0.5, b.pos[2]],
               color: '#60a5fa',
               scale: 0.55,
@@ -555,12 +641,17 @@ export function BossDoomAI() {
             });
             emitSound('shield-throw');
             applyBossDamage(12, 1.3);
+            emitDamageNumber({
+              amount: 12,
+              position: [b.pos[0], b.pos[1] + 1.3, b.pos[2]],
+              color: '#60a5fa',
+            });
           }
         }
       }
 
       // Throttled ~10 Hz BossState sync to Zustand store
-      b.syncTimer += dt;
+      b.syncTimer += simDt;
       if (b.syncTimer >= 0.1 || b.forceSync) {
         b.syncTimer = 0;
         b.forceSync = false;
@@ -573,24 +664,52 @@ export function BossDoomAI() {
           position: [b.pos[0], b.pos[1], b.pos[2]],
         });
       }
-    }
-
-    // Update Boss Doom visuals
-    if (grp) {
-      const hoverY = b.stunnedTimer > 0 ? -0.35 : Math.sin(elapsed * 2.2) * 0.22 + (b.slamTelegraphTimer > 0 ? 0.65 : 0);
-      grp.position.set(b.pos[0], b.pos[1] + hoverY, b.pos[2]);
-      grp.rotation.y = b.yaw;
-      grp.rotation.x = b.stunnedTimer > 0 ? 0.25 : 0;
-    }
-
-    if (bodyMatRef.current) {
-      if (b.hitFlashTimer > 0) {
-        bodyMatRef.current.emissive.set('#ffffff');
-        bodyMatRef.current.emissiveIntensity = 1.6;
-      } else {
-        bodyMatRef.current.emissive.set('#000000');
-        bodyMatRef.current.emissiveIntensity = 0;
+    } else if (isCinematic && activeMission === 'incursion-climax') {
+      // Position allies visibly during Mission 4 intro pan
+      if (allyThorRef.current) {
+        allyThorRef.current.visible = true;
+        allyThorRef.current.position.set(b.pos[0] + 8.5, 1.2, b.pos[2]);
+        allyThorRef.current.rotation.y = Math.atan2(-8.5, 0);
       }
+      if (allyCapRef.current) {
+        allyCapRef.current.visible = true;
+        allyCapRef.current.position.set(b.pos[0] - 7.2, 0, b.pos[2]);
+        allyCapRef.current.rotation.y = Math.atan2(7.2, 0);
+      }
+    }
+
+    // Resolve Boss Doom animation state
+    let nextBossAnim: AnimState = 'idle';
+    if (b.hitFlashTimer > 0 || b.stunnedTimer > 0) {
+      nextBossAnim = 'hit';
+    } else if (b.attackAnimTimer > 0 || b.slamTelegraphTimer > 0) {
+      nextBossAnim = 'attack';
+    } else if (b.phase >= 2) {
+      nextBossAnim = 'fly';
+    } else if (b.isMoving) {
+      nextBossAnim = 'run';
+    }
+    if (nextBossAnim !== bossAnimRef.current) {
+      bossAnimRef.current = nextBossAnim;
+      setBossAnimState(nextBossAnim);
+    }
+
+    // Update Boss Doom root transform (CharacterModel feet start at local y = 0)
+    // Mission 1 Throne Hall dais floor is at y = 1.5; other arenas are at y = 0
+    const floorY = b.missionId === 'throne-clash' && b.pos[2] < -90 ? 1.5 : 0;
+    b.pos[1] = floorY + 1.4;
+    const hoverY =
+      floorY +
+      (b.stunnedTimer > 0
+        ? 0
+        : (b.phase >= 2 ? 0.35 : 0.08) +
+          Math.sin(elapsed * 2.2) * 0.14 +
+          (b.slamTelegraphTimer > 0 ? 0.65 : 0));
+
+    if (grp) {
+      grp.position.set(b.pos[0], hoverY, b.pos[2]);
+      grp.rotation.y = b.yaw;
+      grp.rotation.x = b.stunnedTimer > 0 ? 0.18 : 0;
     }
 
     if (shieldMeshRef.current) {
@@ -599,7 +718,22 @@ export function BossDoomAI() {
         shieldMeshRef.current.rotation.y += dt * 0.9;
         shieldMeshRef.current.rotation.x += dt * 0.4;
         const mat = shieldMeshRef.current.material as THREE.MeshBasicMaterial;
-        mat.opacity = 0.18 + (b.shieldHp / Math.max(1, b.maxShieldHp)) * 0.26;
+        mat.opacity = 0.14 + (b.shieldHp / Math.max(1, b.maxShieldHp)) * 0.16;
+      }
+    }
+
+    if (phase2AuraRef.current) {
+      const p2 = b.phase >= 2;
+      phase2AuraRef.current.visible = p2;
+      if (p2) {
+        const auraScale = b.phase === 3 ? 1.25 : 1.05;
+        phase2AuraRef.current.scale.setScalar(auraScale + Math.sin(elapsed * 5) * 0.06);
+        if (phase2InnerRingRef.current) {
+          phase2InnerRingRef.current.rotation.z += dt * 2.2;
+        }
+        if (phase2OuterRingRef.current) {
+          phase2OuterRingRef.current.rotation.z -= dt * 1.5;
+        }
       }
     }
 
@@ -614,6 +748,7 @@ export function BossDoomAI() {
     if (slamRingRef.current) {
       slamRingRef.current.visible = b.slamTelegraphTimer > 0;
       if (b.slamTelegraphTimer > 0) {
+        slamRingRef.current.position.y = floorY + 0.06 - hoverY;
         const p = 6.8 * (0.85 + Math.sin(elapsed * 24) * 0.15);
         slamRingRef.current.scale.set(p, p, 1);
       }
@@ -627,73 +762,26 @@ export function BossDoomAI() {
     }
 
     if (orb1Ref.current && orb2Ref.current) {
-      orb1Ref.current.position.set(Math.cos(elapsed * 3) * 1.45, 0.5, Math.sin(elapsed * 3) * 1.45);
+      const r = b.phase >= 2 ? 1.55 : 1.35;
+      orb1Ref.current.position.set(Math.cos(elapsed * 3) * r, 1.55, Math.sin(elapsed * 3) * r);
       orb2Ref.current.position.set(
-        Math.cos(elapsed * 3 + Math.PI) * 1.45,
-        0.5,
-        Math.sin(elapsed * 3 + Math.PI) * 1.45
+        Math.cos(elapsed * 3 + Math.PI) * r,
+        1.55,
+        Math.sin(elapsed * 3 + Math.PI) * r
       );
     }
   });
 
   return (
     <group name="boss-doom-ai">
-      {/* Boss Doctor Doom */}
+      {/* Boss Doctor Doom using upgraded CharacterModel (Meshy GLB or fallback rig) at 1.25x towering scale */}
       <group ref={bossGroupRef} visible={false} frustumCulled={false}>
-        {/* Armored Torso */}
-        <mesh position={[0, 0.25, 0]} castShadow>
-          <boxGeometry args={[1.3, 1.45, 0.78]} />
-          <meshStandardMaterial
-            ref={bodyMatRef}
-            color="#64748b"
-            metalness={0.85}
-            roughness={0.28}
-          />
-        </mesh>
-        {/* Latverian Green Tunic & Cape */}
-        <mesh position={[0, -0.35, -0.04]} castShadow>
-          <boxGeometry args={[1.38, 1.1, 0.82]} />
-          <meshStandardMaterial color="#14532d" roughness={0.72} />
-        </mesh>
-        <mesh position={[0, 0.05, -0.48]} rotation={[0.12, 0, 0]} castShadow>
-          <boxGeometry args={[1.55, 2.25, 0.12]} />
-          <meshStandardMaterial color="#166534" roughness={0.8} />
-        </mesh>
-        {/* Hood & Iron Mask */}
-        <mesh position={[0, 1.32, 0]} castShadow>
-          <boxGeometry args={[0.72, 0.78, 0.72]} />
-          <meshStandardMaterial color="#14532d" roughness={0.68} />
-        </mesh>
-        <mesh position={[0, 1.28, 0.34]}>
-          <boxGeometry args={[0.5, 0.56, 0.14]} />
-          <meshStandardMaterial color="#cbd5e1" metalness={0.9} roughness={0.2} />
-        </mesh>
-        <mesh position={[-0.12, 1.36, 0.42]}>
-          <boxGeometry args={[0.12, 0.06, 0.04]} />
-          <meshBasicMaterial color="#4ade80" toneMapped={false} />
-        </mesh>
-        <mesh position={[0.12, 1.36, 0.42]}>
-          <boxGeometry args={[0.12, 0.06, 0.04]} />
-          <meshBasicMaterial color="#4ade80" toneMapped={false} />
-        </mesh>
-        {/* Arms */}
-        <mesh position={[-0.9, 0.25, 0.15]} rotation={[-0.35, 0, 0]}>
-          <boxGeometry args={[0.38, 1.2, 0.38]} />
-          <meshStandardMaterial color="#475569" metalness={0.8} roughness={0.3} />
-        </mesh>
-        <mesh position={[0.9, 0.25, 0.15]} rotation={[-0.35, 0, 0]}>
-          <boxGeometry args={[0.38, 1.2, 0.38]} />
-          <meshStandardMaterial color="#475569" metalness={0.8} roughness={0.3} />
-        </mesh>
-        {/* Legs */}
-        <mesh position={[-0.34, -1.05, 0]}>
-          <boxGeometry args={[0.42, 0.9, 0.45]} />
-          <meshStandardMaterial color="#334155" metalness={0.75} roughness={0.35} />
-        </mesh>
-        <mesh position={[0.34, -1.05, 0]}>
-          <boxGeometry args={[0.42, 0.9, 0.45]} />
-          <meshStandardMaterial color="#334155" metalness={0.75} roughness={0.35} />
-        </mesh>
+        <CharacterModel
+          heroId="doom"
+          animState={bossAnimState}
+          scale={1.25}
+          isAllyOrBoss
+        />
 
         {/* Orbiting Emerald Kirby-Crackle Orbs */}
         <mesh ref={orb1Ref}>
@@ -705,28 +793,60 @@ export function BossDoomAI() {
           <meshBasicMaterial color="#4ade80" toneMapped={false} />
         </mesh>
 
-        {/* Arcane Shield Dome */}
-        <mesh ref={shieldMeshRef}>
-          <icosahedronGeometry args={[2.15, 1]} />
+        {/* Arcane Shield Dome (tight 1.58m radius to avoid camera clipping in melee) */}
+        <mesh ref={shieldMeshRef} position={[0, 1.35, 0]}>
+          <icosahedronGeometry args={[1.58, 1]} />
           <meshBasicMaterial
             color="#22c55e"
             wireframe
             transparent
-            opacity={0.38}
+            opacity={0.28}
             depthWrite={false}
             blending={THREE.AdditiveBlending}
             toneMapped={false}
           />
         </mesh>
 
+        {/* Phase 2+ Emerald Emperor Sorcery Aura Ring */}
+        <group ref={phase2AuraRef} position={[0, 0.25, 0]} visible={false}>
+          <mesh ref={phase2InnerRingRef} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[1.45, 1.85, 32]} />
+            <meshBasicMaterial
+              color="#4ade80"
+              side={THREE.DoubleSide}
+              transparent
+              opacity={0.75}
+              depthWrite={false}
+              blending={THREE.AdditiveBlending}
+              toneMapped={false}
+            />
+          </mesh>
+          <mesh ref={phase2OuterRingRef} rotation={[-Math.PI / 2, 0, 0]}>
+            <torusGeometry args={[2.1, 0.06, 8, 36]} />
+            <meshBasicMaterial
+              color="#22c55e"
+              transparent
+              opacity={0.9}
+              depthWrite={false}
+              blending={THREE.AdditiveBlending}
+              toneMapped={false}
+            />
+          </mesh>
+        </group>
+
         {/* Mission 2 Mask Resonance Halo */}
-        <mesh ref={maskRingRef} position={[0, 1.3, 0]} visible={false}>
+        <mesh ref={maskRingRef} position={[0, 2.25, 0]} visible={false}>
           <torusGeometry args={[1.35, 0.08, 8, 28]} />
           <meshBasicMaterial color="#c084fc" toneMapped={false} />
         </mesh>
 
         {/* Stun Halo */}
-        <mesh ref={stunHaloRef} position={[0, 2.05, 0]} rotation={[Math.PI / 2, 0, 0]} visible={false}>
+        <mesh
+          ref={stunHaloRef}
+          position={[0, 2.85, 0]}
+          rotation={[Math.PI / 2, 0, 0]}
+          visible={false}
+        >
           <torusGeometry args={[0.65, 0.06, 6, 18]} />
           <meshBasicMaterial color="#facc15" toneMapped={false} />
         </mesh>
@@ -734,7 +854,7 @@ export function BossDoomAI() {
         {/* Shockwave Slam Telegraph Ring */}
         <mesh
           ref={slamRingRef}
-          position={[0, -1.42, 0]}
+          position={[0, 0.06, 0]}
           rotation={[-Math.PI / 2, 0, 0]}
           visible={false}
         >
@@ -743,7 +863,7 @@ export function BossDoomAI() {
             color="#4ade80"
             side={THREE.DoubleSide}
             transparent
-            opacity={0.75}
+            opacity={0.78}
             depthWrite={false}
             toneMapped={false}
           />
@@ -773,58 +893,12 @@ export function BossDoomAI() {
 
       {/* Mission 4 AI Ally: Thor */}
       <group ref={allyThorRef} visible={false} frustumCulled={false}>
-        <mesh position={[0, 0.15, 0]}>
-          <boxGeometry args={[0.82, 0.95, 0.48]} />
-          <meshStandardMaterial color="#1d2d44" metalness={0.6} roughness={0.4} />
-        </mesh>
-        <mesh position={[0, 0.05, -0.3]}>
-          <boxGeometry args={[0.9, 1.45, 0.08]} />
-          <meshStandardMaterial color="#9b1c1c" roughness={0.8} />
-        </mesh>
-        <mesh position={[0, 0.88, 0]}>
-          <sphereGeometry args={[0.26, 12, 12]} />
-          <meshStandardMaterial color="#eab308" roughness={0.5} />
-        </mesh>
-        <mesh position={[0.62, 0.35, 0.35]}>
-          <boxGeometry args={[0.35, 0.25, 0.65]} />
-          <meshBasicMaterial color="#38bdf8" toneMapped={false} />
-        </mesh>
-        <mesh position={[-0.2, -0.68, 0]}>
-          <boxGeometry args={[0.28, 0.68, 0.3]} />
-          <meshStandardMaterial color="#334155" />
-        </mesh>
-        <mesh position={[0.2, -0.68, 0]}>
-          <boxGeometry args={[0.28, 0.68, 0.3]} />
-          <meshStandardMaterial color="#334155" />
-        </mesh>
+        <CharacterModel heroId="thor" animState="fly" isAllyOrBoss />
       </group>
 
       {/* Mission 4 AI Ally: Captain America */}
       <group ref={allyCapRef} visible={false} frustumCulled={false}>
-        <mesh position={[0, 0.15, 0]}>
-          <boxGeometry args={[0.78, 0.92, 0.45]} />
-          <meshStandardMaterial color="#1e3a8a" roughness={0.5} />
-        </mesh>
-        <mesh position={[0, 0.85, 0]}>
-          <sphereGeometry args={[0.25, 12, 12]} />
-          <meshStandardMaterial color="#1d4ed8" roughness={0.45} />
-        </mesh>
-        <mesh position={[0.56, 0.2, 0.25]} rotation={[0, Math.PI / 2, 0]}>
-          <cylinderGeometry args={[0.45, 0.45, 0.08, 18]} />
-          <meshBasicMaterial color="#ef4444" toneMapped={false} />
-        </mesh>
-        <mesh position={[0.58, 0.2, 0.25]} rotation={[0, Math.PI / 2, 0]}>
-          <cylinderGeometry args={[0.22, 0.22, 0.1, 16]} />
-          <meshBasicMaterial color="#60a5fa" toneMapped={false} />
-        </mesh>
-        <mesh position={[-0.2, -0.66, 0]}>
-          <boxGeometry args={[0.26, 0.65, 0.28]} />
-          <meshStandardMaterial color="#1e3a8a" />
-        </mesh>
-        <mesh position={[0.2, -0.66, 0]}>
-          <boxGeometry args={[0.26, 0.65, 0.28]} />
-          <meshStandardMaterial color="#1e3a8a" />
-        </mesh>
+        <CharacterModel heroId="cap" animState="run" isAllyOrBoss />
       </group>
     </group>
   );

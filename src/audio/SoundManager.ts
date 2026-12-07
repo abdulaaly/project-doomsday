@@ -1,7 +1,13 @@
 import { Howl, Howler } from 'howler';
-import { subscribeSound } from '../combat/combatEvents';
+import { subscribeSound, subscribeVoice } from '../combat/combatEvents';
+import {
+  getAudioPath,
+  getManifestAudioMap,
+  preloadManifest,
+  subscribeManifest,
+} from '../entities/AssetLoader';
 import { useGameStore } from '../store/useGameStore';
-import type { AssetsManifest, SoundCue } from '../types/game';
+import type { SoundCue, VoiceCue } from '../types/game';
 
 interface AmbientNodes {
   osc1: OscillatorNode;
@@ -30,18 +36,32 @@ const CUE_TRACK_MAP: Partial<Record<SoundCue, string[]>> = {
   dodge: ['dodge', 'dash'],
 };
 
+const VOICE_TRACK_MAP: Record<VoiceCue, string[]> = {
+  'voice-doom-intro': ['voice-doom-intro', 'voice_doom_intro', 'doom-intro'],
+  'voice-thor-strike': ['voice-thor-strike', 'voice_thor_strike', 'thor-strike'],
+  'voice-magneto-extinction': [
+    'voice-magneto-extinction',
+    'voice_magneto_extinction',
+    'magneto-extinction',
+  ],
+  'voice-doom-phase': ['voice-doom-phase', 'voice_doom_phase', 'doom-phase'],
+  'voice-victory': ['voice-victory', 'voice_victory', 'victory'],
+};
+
 export class SoundManager {
   private ctx: AudioContext | null = null;
+  private masterBus: AudioNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private howls = new Map<string, Howl>();
   private failedHowls = new Set<string>();
   private initialized = false;
-  private manifestLoaded = false;
   private unsubSound: (() => void) | null = null;
+  private unsubVoice: (() => void) | null = null;
+  private unsubManifest: (() => void) | null = null;
   private unsubStore: (() => void) | null = null;
   private gestureAttached = false;
   private ambientNodes: AmbientNodes | null = null;
-  private lastCueTimes = new Map<SoundCue, number>();
+  private lastCueTimes = new Map<string, number>();
 
   private readonly handleUserGesture = (): void => {
     this.unlock();
@@ -56,6 +76,14 @@ export class SoundManager {
       this.play(cue);
     });
 
+    this.unsubVoice = subscribeVoice((cue) => {
+      this.playVoice(cue);
+    });
+
+    this.unsubManifest = subscribeManifest(() => {
+      this.syncManifestHowls();
+    });
+
     this.unsubStore = useGameStore.subscribe((state, prevState) => {
       if (state.muted !== prevState.muted) {
         this.applyMuteState(state.muted);
@@ -67,7 +95,10 @@ export class SoundManager {
 
     this.applyMuteState(useGameStore.getState().muted);
     this.attachUnlockListeners();
-    void this.loadManifestAudio();
+    this.syncManifestHowls();
+    void preloadManifest().then(() => {
+      this.syncManifestHowls();
+    });
   }
 
   public init(): () => void {
@@ -81,6 +112,10 @@ export class SoundManager {
     this.stopAmbientDrone();
     this.unsubSound?.();
     this.unsubSound = null;
+    this.unsubVoice?.();
+    this.unsubVoice = null;
+    this.unsubManifest?.();
+    this.unsubManifest = null;
     this.unsubStore?.();
     this.unsubStore = null;
     this.detachUnlockListeners();
@@ -92,6 +127,7 @@ export class SoundManager {
       void this.ctx.close().catch(() => undefined);
       this.ctx = null;
     }
+    this.masterBus = null;
     this.noiseBuffer = null;
     this.initialized = false;
   }
@@ -118,20 +154,40 @@ export class SoundManager {
     if (nowMs - prevMs < 40) return;
     this.lastCueTimes.set(cue, nowMs);
 
-    const howlKey = this.findHowlKeyForCue(cue);
-    if (howlKey) {
-      const howl = this.howls.get(howlKey);
-      if (howl && !this.failedHowls.has(howlKey)) {
-        try {
-          howl.play();
-          return;
-        } catch {
-          this.failedHowls.add(howlKey);
-        }
-      }
+    const howlKey = this.findHowlKeyForKeys([cue, ...(CUE_TRACK_MAP[cue] ?? [])]);
+    if (howlKey && this.tryPlayHowl(howlKey)) {
+      return;
     }
 
     this.playSynth(cue);
+  }
+
+  public playVoice(cue: VoiceCue): void {
+    if (useGameStore.getState().muted) return;
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const prevMs = this.lastCueTimes.get(cue) ?? 0;
+    if (nowMs - prevMs < 450) return;
+    this.lastCueTimes.set(cue, nowMs);
+
+    const howlKey = this.findHowlKeyForKeys([cue, ...(VOICE_TRACK_MAP[cue] ?? [])]);
+    if (howlKey && this.tryPlayHowl(howlKey)) {
+      return;
+    }
+
+    this.playVoiceSynth(cue);
+  }
+
+  private tryPlayHowl(howlKey: string): boolean {
+    const howl = this.howls.get(howlKey);
+    if (!howl || this.failedHowls.has(howlKey)) return false;
+    try {
+      howl.play();
+      return true;
+    } catch {
+      this.failedHowls.add(howlKey);
+      return false;
+    }
   }
 
   private applyMuteState(muted: boolean): void {
@@ -161,47 +217,41 @@ export class SoundManager {
     window.removeEventListener('touchstart', this.handleUserGesture);
   }
 
-  private async loadManifestAudio(): Promise<void> {
-    if (this.manifestLoaded || typeof fetch !== 'function') return;
-    this.manifestLoaded = true;
+  private syncManifestHowls(): void {
+    const audioMap = getManifestAudioMap();
+    if (!audioMap || typeof audioMap !== 'object') return;
 
-    try {
-      const res = await fetch('/assets-manifest.json');
-      if (!res.ok) return;
-      const manifest = (await res.json()) as AssetsManifest;
-      if (!manifest?.audio || typeof manifest.audio !== 'object') return;
-
-      for (const [key, rawUrl] of Object.entries(manifest.audio)) {
-        if (typeof rawUrl !== 'string' || !rawUrl.toLowerCase().endsWith('.mp3')) continue;
-        const normalizedUrl = rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`;
-        const isAmbient = key.includes('ambient') || key.includes('bgm') || key.includes('music');
-        const howl = new Howl({
-          src: [normalizedUrl],
-          volume: isAmbient ? 0.28 : 0.65,
-          loop: isAmbient,
-          preload: true,
-          onloaderror: () => {
-            this.failedHowls.add(key);
-          },
-          onplayerror: () => {
-            this.failedHowls.add(key);
-          },
-        });
-        this.howls.set(key, howl);
+    for (const [key, rawUrl] of Object.entries(audioMap)) {
+      if (this.howls.has(key) || typeof rawUrl !== 'string') continue;
+      const resolvedUrl = getAudioPath(key) ?? rawUrl;
+      const lower = resolvedUrl.toLowerCase();
+      if (!lower.endsWith('.mp3') && !lower.endsWith('.ogg') && !lower.endsWith('.wav')) {
+        continue;
       }
-
-      this.syncAmbientState();
-    } catch {
-      // Zero-asset fallback remains active when manifest is absent or unreachable
+      const isAmbient = key.includes('ambient') || key.includes('bgm') || key.includes('music');
+      const isVoice = key.startsWith('voice');
+      const howl = new Howl({
+        src: [resolvedUrl],
+        volume: isAmbient ? 0.28 : isVoice ? 0.85 : 0.65,
+        loop: isAmbient,
+        preload: true,
+        onloaderror: () => {
+          this.failedHowls.add(key);
+        },
+        onplayerror: () => {
+          this.failedHowls.add(key);
+        },
+      });
+      this.howls.set(key, howl);
     }
+
+    this.syncAmbientState();
   }
 
-  private findHowlKeyForCue(cue: SoundCue): string | null {
-    if (this.howls.has(cue) && !this.failedHowls.has(cue)) return cue;
-    const aliases = CUE_TRACK_MAP[cue] ?? [];
-    for (const alias of aliases) {
-      if (this.howls.has(alias) && !this.failedHowls.has(alias)) {
-        return alias;
+  private findHowlKeyForKeys(candidates: string[]): string | null {
+    for (const key of candidates) {
+      if (this.howls.has(key) && !this.failedHowls.has(key)) {
+        return key;
       }
     }
     return null;
@@ -216,17 +266,53 @@ export class SoundManager {
     if (!AudioCtx) return null;
 
     try {
-      this.ctx = new AudioCtx();
-      return this.ctx;
+      const ctx = new AudioCtx();
+      this.ctx = ctx;
+      try {
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.setValueAtTime(-14, ctx.currentTime);
+        comp.knee.setValueAtTime(18, ctx.currentTime);
+        comp.ratio.setValueAtTime(6, ctx.currentTime);
+        comp.attack.setValueAtTime(0.004, ctx.currentTime);
+        comp.release.setValueAtTime(0.18, ctx.currentTime);
+
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.92, ctx.currentTime);
+
+        comp.connect(gain);
+        gain.connect(ctx.destination);
+        this.masterBus = comp;
+      } catch {
+        this.masterBus = ctx.destination;
+      }
+      return ctx;
     } catch {
       return null;
     }
   }
 
+  private getOutputBus(ctx: AudioContext): AudioNode {
+    return this.masterBus ?? ctx.destination;
+  }
+
+  private ensureRunningContext(): AudioContext | null {
+    const ctx = this.getOrCreateContext();
+    if (!ctx) return null;
+
+    if (ctx.state === 'suspended') {
+      try {
+        void ctx.resume().catch(() => undefined);
+      } catch {
+        return null;
+      }
+    }
+    return ctx.state === 'running' ? ctx : null;
+  }
+
   private getNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
     if (this.noiseBuffer) return this.noiseBuffer;
     try {
-      const length = Math.floor(ctx.sampleRate * 1.2);
+      const length = Math.floor(ctx.sampleRate * 1.4);
       const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
       const data = buffer.getChannelData(0);
       for (let i = 0; i < length; i += 1) {
@@ -288,8 +374,8 @@ export class SoundManager {
       osc2.frequency.setValueAtTime(55.0, now); // A1
 
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(160, now);
-      filter.Q.setValueAtTime(2.5, now);
+      filter.frequency.setValueAtTime(165, now);
+      filter.Q.setValueAtTime(2.6, now);
 
       lfo.type = 'sine';
       lfo.frequency.setValueAtTime(0.14, now);
@@ -303,7 +389,7 @@ export class SoundManager {
       osc1.connect(filter);
       osc2.connect(filter);
       filter.connect(masterGain);
-      masterGain.connect(ctx.destination);
+      masterGain.connect(this.getOutputBus(ctx));
 
       osc1.start(now);
       osc2.start(now);
@@ -344,107 +430,232 @@ export class SoundManager {
   }
 
   private playSynth(cue: SoundCue): void {
-    const ctx = this.getOrCreateContext();
+    const ctx = this.ensureRunningContext();
     if (!ctx) return;
-
-    if (ctx.state === 'suspended') {
-      try {
-        void ctx.resume().catch(() => undefined);
-      } catch {
-        return;
-      }
-    }
-    if (ctx.state !== 'running') return;
 
     const now = ctx.currentTime;
 
     switch (cue) {
       case 'ui-click': {
-        this.playTone(ctx, 'triangle', 760, 1180, now, 0.055, 0.08);
+        this.playTone(ctx, 'triangle', 840, 1320, now, 0.045, 0.075);
+        this.playTone(ctx, 'sine', 1680, 1420, now + 0.01, 0.055, 0.04);
         break;
       }
       case 'hero-switch': {
-        this.playTone(ctx, 'triangle', 330, 495, now, 0.18, 0.09);
-        this.playTone(ctx, 'sine', 495, 660, now + 0.05, 0.2, 0.08);
-        this.playTone(ctx, 'sine', 660, 990, now + 0.1, 0.22, 0.07);
+        this.playTone(ctx, 'triangle', 293.66, 440, now, 0.18, 0.09);
+        this.playTone(ctx, 'sine', 440, 659.25, now + 0.045, 0.22, 0.08);
+        this.playTone(ctx, 'sawtooth', 587.33, 880, now + 0.09, 0.22, 0.05);
+        this.playSweptNoise(ctx, 'bandpass', 700, 2600, 1.8, now, 0.2, 0.06);
         break;
       }
       case 'melee-hit': {
-        this.playTone(ctx, 'triangle', 170, 52, now, 0.13, 0.2);
-        this.playFilteredNoise(ctx, 'bandpass', 900, 1.5, now, 0.09, 0.14);
+        this.playTone(ctx, 'sine', 165, 42, now, 0.14, 0.24);
+        this.playTone(ctx, 'triangle', 320, 78, now, 0.09, 0.14);
+        this.playFilteredNoise(ctx, 'bandpass', 950, 1.4, now, 0.09, 0.16);
         break;
       }
       case 'thunder': {
-        this.playFilteredNoise(ctx, 'bandpass', 2400, 0.9, now, 0.14, 0.22);
-        this.playFilteredNoise(ctx, 'lowpass', 320, 1.2, now + 0.04, 0.52, 0.24);
-        this.playTone(ctx, 'sawtooth', 105, 36, now, 0.45, 0.15);
+        this.playSweptNoise(ctx, 'bandpass', 3600, 620, 1.1, now, 0.22, 0.24);
+        this.playFilteredNoise(ctx, 'lowpass', 280, 1.3, now + 0.04, 0.62, 0.25);
+        this.playTone(ctx, 'sawtooth', 110, 32, now, 0.52, 0.18);
+        this.playTone(ctx, 'sine', 78, 28, now + 0.03, 0.55, 0.2);
         break;
       }
       case 'shield-throw': {
-        this.playFilteredNoise(ctx, 'bandpass', 1800, 2.0, now, 0.18, 0.1);
-        this.playTone(ctx, 'sine', 960, 1340, now, 0.16, 0.08);
-        this.playTone(ctx, 'triangle', 1480, 1120, now + 0.03, 0.18, 0.06);
+        this.playSweptNoise(ctx, 'bandpass', 1100, 2900, 2.2, now, 0.19, 0.11);
+        this.playTone(ctx, 'sine', 980, 1470, now, 0.18, 0.085);
+        this.playTone(ctx, 'triangle', 1470, 1180, now + 0.03, 0.2, 0.06);
+        this.playTone(ctx, 'sine', 2210, 1760, now + 0.04, 0.15, 0.035);
         break;
       }
       case 'magnetic-pull': {
-        this.playModulatedTone(ctx, 'sawtooth', 120, 230, 18, 28, now, 0.34, 0.12);
-        this.playTone(ctx, 'sine', 240, 95, now + 0.05, 0.32, 0.1);
+        this.playModulatedTone(ctx, 'sawtooth', 115, 245, 19, 34, now, 0.36, 0.13);
+        this.playTone(ctx, 'sine', 240, 82, now + 0.04, 0.34, 0.11);
+        this.playSweptNoise(ctx, 'bandpass', 2400, 480, 3.0, now, 0.3, 0.075);
         break;
       }
       case 'optic-beam': {
-        this.playTone(ctx, 'sawtooth', 260, 210, now, 0.22, 0.11);
-        this.playTone(ctx, 'square', 520, 480, now, 0.2, 0.05);
-        this.playFilteredNoise(ctx, 'bandpass', 2800, 2.4, now, 0.2, 0.09);
+        this.playTone(ctx, 'sawtooth', 265, 205, now, 0.24, 0.11);
+        this.playTone(ctx, 'sawtooth', 271, 211, now, 0.24, 0.08);
+        this.playTone(ctx, 'square', 530, 470, now, 0.22, 0.045);
+        this.playFilteredNoise(ctx, 'bandpass', 2950, 2.5, now, 0.22, 0.095);
         break;
       }
       case 'rings-burst': {
-        const freqs = [523.25, 659.25, 783.99, 1046.5];
+        const freqs = [523.25, 659.25, 783.99, 1046.5, 1318.5];
         freqs.forEach((f, idx) => {
-          this.playTone(ctx, 'sine', f, f * 1.02, now + idx * 0.035, 0.2, 0.075);
+          this.playTone(ctx, 'sine', f, f * 1.015, now + idx * 0.03, 0.24, 0.07);
         });
-        this.playTone(ctx, 'triangle', 150, 65, now, 0.14, 0.14);
+        this.playTone(ctx, 'triangle', 165, 58, now, 0.16, 0.15);
         break;
       }
       case 'doom-magic': {
-        this.playModulatedTone(ctx, 'sawtooth', 146.83, 110, 12, 18, now, 0.38, 0.12);
-        this.playTone(ctx, 'triangle', 220, 164.81, now + 0.02, 0.34, 0.08);
-        this.playFilteredNoise(ctx, 'highpass', 3200, 1.4, now + 0.03, 0.22, 0.07);
+        this.playModulatedTone(ctx, 'sawtooth', 146.83, 103.83, 14, 22, now, 0.4, 0.13);
+        this.playTone(ctx, 'triangle', 220, 155.56, now + 0.02, 0.36, 0.085);
+        this.playSweptNoise(ctx, 'highpass', 3600, 1800, 1.6, now + 0.03, 0.24, 0.08);
         break;
       }
       case 'shield-break': {
-        this.playTone(ctx, 'sawtooth', 220, 48, now, 0.32, 0.22);
-        this.playFilteredNoise(ctx, 'highpass', 2600, 1.0, now, 0.3, 0.2);
-        this.playTone(ctx, 'sine', 1680, 420, now, 0.25, 0.1);
-        break;
-      }
-      case 'player-hurt': {
-        this.playTone(ctx, 'sawtooth', 140, 46, now, 0.2, 0.18);
-        this.playFilteredNoise(ctx, 'lowpass', 600, 1.2, now, 0.15, 0.14);
-        break;
-      }
-      case 'mission-start': {
-        this.playTone(ctx, 'sawtooth', 146.83, 146.83, now, 0.38, 0.09);
-        this.playTone(ctx, 'triangle', 220.0, 220.0, now + 0.08, 0.36, 0.09);
-        this.playTone(ctx, 'triangle', 293.66, 293.66, now + 0.16, 0.45, 0.1);
-        break;
-      }
-      case 'mission-clear': {
-        const notes = [293.66, 369.99, 440.0, 587.33, 659.25];
-        notes.forEach((n, idx) => {
-          this.playTone(ctx, 'triangle', n, n, now + idx * 0.075, 0.35, 0.085);
+        this.playTone(ctx, 'sawtooth', 230, 44, now, 0.36, 0.22);
+        this.playFilteredNoise(ctx, 'highpass', 2700, 1.1, now, 0.34, 0.2);
+        [1860, 1420, 980, 640].forEach((f, idx) => {
+          this.playTone(ctx, 'sine', f, f * 0.65, now + idx * 0.025, 0.18, 0.065);
         });
         break;
       }
+      case 'player-hurt': {
+        this.playTone(ctx, 'sawtooth', 148, 44, now, 0.22, 0.2);
+        this.playTone(ctx, 'sine', 95, 38, now, 0.18, 0.18);
+        this.playFilteredNoise(ctx, 'lowpass', 640, 1.2, now, 0.16, 0.14);
+        break;
+      }
+      case 'mission-start': {
+        this.playTone(ctx, 'sine', 73.42, 55.0, now, 0.55, 0.16);
+        this.playTone(ctx, 'sawtooth', 146.83, 146.83, now, 0.42, 0.085);
+        this.playTone(ctx, 'triangle', 220.0, 220.0, now + 0.08, 0.4, 0.09);
+        this.playTone(ctx, 'triangle', 293.66, 293.66, now + 0.16, 0.48, 0.1);
+        break;
+      }
+      case 'mission-clear': {
+        const notes = [293.66, 369.99, 440.0, 587.33, 739.99];
+        notes.forEach((n, idx) => {
+          this.playTone(ctx, 'triangle', n, n, now + idx * 0.075, 0.38, 0.085);
+          this.playTone(ctx, 'sine', n * 2, n * 2, now + idx * 0.075, 0.28, 0.035);
+        });
+        this.playTone(ctx, 'sine', 73.42, 73.42, now, 0.65, 0.12);
+        break;
+      }
       case 'jump': {
-        this.playTone(ctx, 'sine', 180, 410, now, 0.12, 0.09);
-        this.playFilteredNoise(ctx, 'bandpass', 1200, 1.4, now, 0.1, 0.05);
+        this.playTone(ctx, 'sine', 180, 420, now, 0.13, 0.095);
+        this.playSweptNoise(ctx, 'bandpass', 750, 1800, 1.5, now, 0.11, 0.055);
         break;
       }
       case 'dodge': {
-        this.playFilteredNoise(ctx, 'bandpass', 1600, 1.8, now, 0.15, 0.12);
-        this.playTone(ctx, 'sine', 320, 140, now, 0.12, 0.08);
+        this.playSweptNoise(ctx, 'bandpass', 2200, 720, 1.8, now, 0.16, 0.12);
+        this.playTone(ctx, 'sine', 340, 130, now, 0.13, 0.085);
         break;
       }
+    }
+  }
+
+  private playVoiceSynth(cue: VoiceCue): void {
+    const ctx = this.ensureRunningContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+
+    switch (cue) {
+      case 'voice-doom-intro': {
+        // Imperious Latverian bass-baritone + minor brass/choir stinger
+        this.playTone(ctx, 'sine', 55.0, 36.71, now, 0.95, 0.2);
+        this.playFormantVoice(ctx, 98.0, 82.41, [320, 760, 2200], now, 0.72, 0.13);
+        this.playFormantVoice(ctx, 146.83, 146.83, [450, 1020, 2400], now + 0.14, 0.78, 0.09);
+        this.playFormantVoice(ctx, 174.61, 164.81, [380, 880, 2300], now + 0.28, 0.72, 0.075);
+        this.playSweptNoise(ctx, 'bandpass', 1800, 420, 1.6, now, 0.45, 0.07);
+        break;
+      }
+      case 'voice-thor-strike': {
+        // Asgardian thunder horn + heroic fifth choir + crackling storm surge
+        this.playTone(ctx, 'sine', 98.0, 49.0, now, 0.75, 0.18);
+        this.playFormantVoice(ctx, 196.0, 220.0, [520, 1380, 2600], now, 0.55, 0.11);
+        this.playFormantVoice(ctx, 293.66, 329.63, [620, 1540, 2800], now + 0.08, 0.58, 0.09);
+        this.playSweptNoise(ctx, 'bandpass', 3200, 750, 1.2, now, 0.3, 0.13);
+        break;
+      }
+      case 'voice-magneto-extinction': {
+        // Ominous electromagnetic choir + resonant metallic sweep
+        this.playTone(ctx, 'sine', 69.3, 46.25, now, 0.9, 0.19);
+        this.playFormantVoice(ctx, 103.83, 98.0, [340, 920, 2250], now, 0.8, 0.12);
+        this.playFormantVoice(ctx, 155.56, 146.83, [460, 1180, 2450], now + 0.12, 0.75, 0.09);
+        this.playModulatedTone(ctx, 'sawtooth', 207.65, 196.0, 16, 26, now + 0.05, 0.65, 0.065);
+        break;
+      }
+      case 'voice-doom-phase': {
+        // Phase-2 arcane escalation roar + emerald surge + dissonant choir
+        this.playTone(ctx, 'sine', 65.41, 36.71, now, 0.85, 0.22);
+        this.playFormantVoice(ctx, 110.0, 138.59, [420, 1280, 2550], now, 0.65, 0.12);
+        this.playFormantVoice(ctx, 164.81, 207.65, [540, 1420, 2700], now + 0.1, 0.7, 0.095);
+        this.playSweptNoise(ctx, 'highpass', 3800, 1200, 1.4, now + 0.05, 0.45, 0.11);
+        break;
+      }
+      case 'voice-victory': {
+        // Triumphant radiant choir chord + golden harmonic shimmer
+        this.playTone(ctx, 'sine', 73.42, 73.42, now, 1.1, 0.17);
+        this.playFormantVoice(ctx, 146.83, 146.83, [580, 1140, 2500], now, 0.95, 0.1);
+        this.playFormantVoice(ctx, 220.0, 220.0, [640, 1260, 2650], now + 0.08, 0.95, 0.09);
+        this.playFormantVoice(ctx, 293.66, 369.99, [700, 1380, 2800], now + 0.18, 1.0, 0.085);
+        [587.33, 739.99, 880.0, 1174.66].forEach((f, idx) => {
+          this.playTone(ctx, 'sine', f, f, now + 0.12 + idx * 0.06, 0.55, 0.045);
+        });
+        break;
+      }
+    }
+  }
+
+  private playFormantVoice(
+    ctx: AudioContext,
+    startFreq: number,
+    endFreq: number,
+    formants: [number, number, number],
+    startTime: number,
+    duration: number,
+    peakGain: number
+  ): void {
+    try {
+      const carrier1 = ctx.createOscillator();
+      const carrier2 = ctx.createOscillator();
+      const vib = ctx.createOscillator();
+      const vibGain = ctx.createGain();
+      const env = ctx.createGain();
+
+      carrier1.type = 'sawtooth';
+      carrier2.type = 'triangle';
+      carrier1.frequency.setValueAtTime(Math.max(25, startFreq), startTime);
+      carrier1.frequency.exponentialRampToValueAtTime(Math.max(25, endFreq), startTime + duration);
+      carrier2.frequency.setValueAtTime(Math.max(25, startFreq * 1.006), startTime);
+      carrier2.frequency.exponentialRampToValueAtTime(
+        Math.max(25, endFreq * 1.006),
+        startTime + duration
+      );
+
+      vib.type = 'sine';
+      vib.frequency.setValueAtTime(5.2, startTime);
+      vibGain.gain.setValueAtTime(Math.max(1.2, startFreq * 0.015), startTime);
+      vib.connect(vibGain);
+      vibGain.connect(carrier1.frequency);
+      vibGain.connect(carrier2.frequency);
+
+      env.gain.setValueAtTime(0.0001, startTime);
+      env.gain.exponentialRampToValueAtTime(peakGain, startTime + Math.min(0.08, duration * 0.25));
+      env.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+      const out = this.getOutputBus(ctx);
+      const weights = [0.65, 0.35, 0.18];
+      formants.forEach((fHz, idx) => {
+        const bp = ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(fHz, startTime);
+        bp.Q.setValueAtTime(4.5 + idx * 1.5, startTime);
+
+        const fg = ctx.createGain();
+        fg.gain.setValueAtTime(weights[idx] ?? 0.25, startTime);
+
+        carrier1.connect(bp);
+        carrier2.connect(bp);
+        bp.connect(fg);
+        fg.connect(env);
+      });
+
+      env.connect(out);
+      carrier1.start(startTime);
+      carrier2.start(startTime);
+      vib.start(startTime);
+      const stopAt = startTime + duration + 0.03;
+      carrier1.stop(stopAt);
+      carrier2.stop(stopAt);
+      vib.stop(stopAt);
+    } catch {
+      // Ignore audio node errors
     }
   }
 
@@ -469,7 +680,7 @@ export class SoundManager {
       gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
 
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutputBus(ctx));
       osc.start(startTime);
       osc.stop(startTime + duration + 0.02);
     } catch {
@@ -509,7 +720,7 @@ export class SoundManager {
       mod.connect(modGain);
       modGain.connect(carrier.frequency);
       carrier.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutputBus(ctx));
 
       mod.start(startTime);
       carrier.start(startTime);
@@ -547,7 +758,45 @@ export class SoundManager {
 
       src.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(this.getOutputBus(ctx));
+
+      src.start(startTime);
+      src.stop(startTime + duration + 0.02);
+    } catch {
+      // Ignore audio node errors
+    }
+  }
+
+  private playSweptNoise(
+    ctx: AudioContext,
+    filterType: BiquadFilterType,
+    startFreq: number,
+    endFreq: number,
+    q: number,
+    startTime: number,
+    duration: number,
+    peakGain: number
+  ): void {
+    const buffer = this.getNoiseBuffer(ctx);
+    if (!buffer) return;
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = filterType;
+      filter.frequency.setValueAtTime(Math.max(40, startFreq), startTime);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), startTime + duration);
+      filter.Q.setValueAtTime(q, startTime);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, startTime);
+      gain.gain.exponentialRampToValueAtTime(peakGain, startTime + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.getOutputBus(ctx));
 
       src.start(startTime);
       src.stop(startTime + duration + 0.02);

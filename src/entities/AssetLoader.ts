@@ -1,4 +1,8 @@
+import { useSyncExternalStore } from 'react';
 import type { AssetsManifest, HeroId } from '../types/game';
+
+export type EnemyModelKind = 'doombot' | 'sentinel';
+export type WorldModelKind = 'doom_throne' | 'doom_castle' | 'debris';
 
 const FALLBACK_MANIFEST: AssetsManifest = {
   version: 1,
@@ -12,10 +16,30 @@ const FALLBACK_MANIFEST: AssetsManifest = {
 
 let cachedManifest: AssetsManifest = FALLBACK_MANIFEST;
 let manifestLoaded = false;
+let manifestVersion = 0;
 let manifestPromise: Promise<AssetsManifest> | null = null;
+const manifestListeners = new Set<() => void>();
+
+function notifyManifestListeners(): void {
+  manifestVersion += 1;
+  manifestListeners.forEach((listener) => listener());
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeAssetPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('data:')
+  ) {
+    return trimmed;
+  }
+  return `/${trimmed}`;
 }
 
 function sanitizeStringMap<T extends string>(raw: unknown): Partial<Record<T, string>> {
@@ -23,7 +47,7 @@ function sanitizeStringMap<T extends string>(raw: unknown): Partial<Record<T, st
   const result: Partial<Record<T, string>> = {};
   for (const [key, val] of Object.entries(raw)) {
     if (typeof val === 'string' && val.trim().length > 0) {
-      result[key as T] = val.trim();
+      result[key as T] = normalizeAssetPath(val);
     }
   }
   return result;
@@ -34,7 +58,7 @@ function sanitizeAudioMap(raw: unknown): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [key, val] of Object.entries(raw)) {
     if (typeof val === 'string' && val.trim().length > 0) {
-      result[key] = val.trim();
+      result[key] = normalizeAssetPath(val);
     }
   }
   return result;
@@ -47,8 +71,8 @@ function normalizeManifest(raw: unknown): AssetsManifest {
     version: typeof raw.version === 'number' ? raw.version : 1,
     models: {
       heroes: sanitizeStringMap<HeroId>(modelsRaw.heroes),
-      enemies: sanitizeStringMap<'doombot' | 'sentinel'>(modelsRaw.enemies),
-      world: sanitizeStringMap<'doom_castle' | 'debris'>(modelsRaw.world),
+      enemies: sanitizeStringMap<EnemyModelKind>(modelsRaw.enemies),
+      world: sanitizeStringMap<WorldModelKind>(modelsRaw.world),
     },
     audio: sanitizeAudioMap(raw.audio),
   };
@@ -56,6 +80,7 @@ function normalizeManifest(raw: unknown): AssetsManifest {
 
 /**
  * Loads `/assets-manifest.json` once via fetch, falling back safely to an empty manifest.
+ * Notifies subscribers when loading completes so React consumers re-check model paths.
  */
 export async function preloadManifest(): Promise<AssetsManifest> {
   if (manifestLoaded) {
@@ -69,6 +94,7 @@ export async function preloadManifest(): Promise<AssetsManifest> {
     if (typeof fetch !== 'function') {
       manifestLoaded = true;
       cachedManifest = FALLBACK_MANIFEST;
+      notifyManifestListeners();
       return cachedManifest;
     }
 
@@ -84,12 +110,37 @@ export async function preloadManifest(): Promise<AssetsManifest> {
       cachedManifest = FALLBACK_MANIFEST;
     } finally {
       manifestLoaded = true;
+      notifyManifestListeners();
     }
 
     return cachedManifest;
   })();
 
   return manifestPromise;
+}
+
+/**
+ * Subscribes to manifest load/update notifications.
+ */
+export function subscribeManifest(listener: () => void): () => void {
+  manifestListeners.add(listener);
+  return () => {
+    manifestListeners.delete(listener);
+  };
+}
+
+/**
+ * Returns the current manifest version counter for reactive subscriptions.
+ */
+export function getManifestVersion(): number {
+  return manifestVersion;
+}
+
+/**
+ * React hook that triggers a re-render once `/assets-manifest.json` finishes loading.
+ */
+export function useManifestVersion(): number {
+  return useSyncExternalStore(subscribeManifest, getManifestVersion, getManifestVersion);
 }
 
 /**
@@ -103,7 +154,7 @@ export function getHeroModelPath(heroId: HeroId): string | null {
 /**
  * Returns the Layer-2 GLB path for an enemy kind only if explicitly listed in the manifest.
  */
-export function getEnemyModelPath(kind: 'doombot' | 'sentinel'): string | null {
+export function getEnemyModelPath(kind: EnemyModelKind): string | null {
   const path = cachedManifest.models.enemies[kind];
   return typeof path === 'string' && path.length > 0 ? path : null;
 }
@@ -111,9 +162,24 @@ export function getEnemyModelPath(kind: 'doombot' | 'sentinel'): string | null {
 /**
  * Returns the Layer-2 GLB path for a world asset only if explicitly listed in the manifest.
  */
-export function getWorldModelPath(kind: 'doom_castle' | 'debris'): string | null {
+export function getWorldModelPath(kind: WorldModelKind): string | null {
   const path = cachedManifest.models.world[kind];
   return typeof path === 'string' && path.length > 0 ? path : null;
+}
+
+/**
+ * Returns the audio asset path for a cue or track key only if explicitly listed in the manifest.
+ */
+export function getAudioPath(cue: string): string | null {
+  const path = cachedManifest.audio[cue];
+  return typeof path === 'string' && path.length > 0 ? path : null;
+}
+
+/**
+ * Returns the current manifest audio map.
+ */
+export function getManifestAudioMap(): Record<string, string> {
+  return cachedManifest.audio;
 }
 
 export function isManifestLoaded(): boolean {

@@ -14,6 +14,9 @@ function detectIsTouchDevice(): boolean {
   );
 }
 
+const OCTAGON_CLIP =
+  'polygon(28% 0%, 72% 0%, 100% 28%, 100% 72%, 72% 100%, 28% 100%, 0% 72%, 0% 28%)';
+
 interface ActionButtonSpec {
   id: string;
   label: string;
@@ -24,6 +27,7 @@ interface ActionButtonSpec {
   borderColor: string;
   bgColor: string;
   cooldown?: number;
+  maxCooldown?: number;
   onPress: () => void;
   onRelease?: () => void;
 }
@@ -37,6 +41,7 @@ export const MobileControls: React.FC = () => {
   const nearbyMission = useGameStore((s) => s.nearbyMission);
   const activeMission = useGameStore((s) => s.activeMission);
   const characterWheelOpen = useGameStore((s) => s.characterWheelOpen);
+  const cinematicActive = useGameStore((s) => Boolean(s.cinematic?.active));
   const setCharacterWheelOpen = useGameStore((s) => s.setCharacterWheelOpen);
   const startMission = useGameStore((s) => s.startMission);
 
@@ -68,6 +73,7 @@ export const MobileControls: React.FC = () => {
   const enabled =
     screen === 'playing' &&
     !characterWheelOpen &&
+    !cinematicActive &&
     (touchMode === 'mobile' || (touchMode === 'auto' && isTouchDevice));
 
   useEffect(() => {
@@ -84,7 +90,7 @@ export const MobileControls: React.FC = () => {
   if (!enabled) return null;
 
   const hero = CHARACTERS[activeHero];
-  const joyRadius = 42;
+  const joyRadius = 40;
 
   const updateJoystickFromClientPos = (clientX: number, clientY: number): void => {
     const el = joyBaseRef.current;
@@ -171,15 +177,16 @@ export const MobileControls: React.FC = () => {
     }, 80);
   };
 
+  // Strict zero-overlap arc geometry verified for 390x844 (>= 10px margin between every adjacent button)
   const buttons: ActionButtonSpec[] = [
     {
       id: 'atk',
       label: 'ATK',
-      size: 56,
-      right: 8,
-      bottom: 8,
+      size: 58,
+      right: 6,
+      bottom: 6,
       borderColor: hero.emissiveColor,
-      bgColor: 'rgba(16, 185, 129, 0.28)',
+      bgColor: 'rgba(10, 32, 24, 0.72)',
       onPress: () => {
         inputState.basicQueued = true;
       },
@@ -188,11 +195,12 @@ export const MobileControls: React.FC = () => {
       id: 'q',
       label: 'Q',
       size: 46,
-      right: 76,
-      bottom: 12,
+      right: 74,
+      bottom: 8,
       borderColor: hero.powers.power1.color,
-      bgColor: 'rgba(12, 24, 20, 0.85)',
+      bgColor: 'rgba(8, 18, 15, 0.76)',
       cooldown: cooldowns.power1,
+      maxCooldown: hero.powers.power1.cooldownSec,
       onPress: () => {
         inputState.power1Queued = true;
         if (hero.powers.power1.kind === 'beam') {
@@ -204,41 +212,43 @@ export const MobileControls: React.FC = () => {
       },
     },
     {
-      id: 'e',
-      label: 'E',
-      size: 46,
-      right: 68,
-      bottom: 68,
-      borderColor: hero.powers.power2.color,
-      bgColor: 'rgba(12, 24, 20, 0.85)',
-      cooldown: cooldowns.power2,
+      id: 'dodge',
+      label: 'DODGE',
+      size: 44,
+      right: 130,
+      bottom: 10,
+      borderColor: 'rgba(203, 213, 225, 0.72)',
+      bgColor: 'rgba(11, 18, 24, 0.76)',
       onPress: () => {
-        inputState.power2Queued = true;
+        inputState.dodgeQueued = true;
       },
     },
     {
       id: 'r',
       label: 'R',
       size: 48,
-      right: 12,
-      bottom: 76,
-      borderColor: '#fbbf24',
-      bgColor: 'rgba(69, 42, 10, 0.78)',
+      right: 6,
+      bottom: 74,
+      borderColor: '#f5c451',
+      bgColor: 'rgba(46, 30, 8, 0.78)',
       cooldown: cooldowns.ultimate,
+      maxCooldown: hero.powers.ultimate.cooldownSec,
       onPress: () => {
         inputState.ultimateQueued = true;
       },
     },
     {
-      id: 'dodge',
-      label: 'DODGE',
-      size: 44,
-      right: 132,
-      bottom: 12,
-      borderColor: 'rgba(148, 163, 184, 0.7)',
-      bgColor: 'rgba(15, 23, 30, 0.85)',
+      id: 'e',
+      label: 'E',
+      size: 46,
+      right: 66,
+      bottom: 66,
+      borderColor: hero.powers.power2.color,
+      bgColor: 'rgba(8, 18, 15, 0.76)',
+      cooldown: cooldowns.power2,
+      maxCooldown: hero.powers.power2.cooldownSec,
       onPress: () => {
-        inputState.dodgeQueued = true;
+        inputState.power2Queued = true;
       },
     },
     {
@@ -246,9 +256,9 @@ export const MobileControls: React.FC = () => {
       label: 'JUMP',
       size: 46,
       right: 124,
-      bottom: 68,
-      borderColor: 'rgba(56, 189, 248, 0.75)',
-      bgColor: 'rgba(12, 28, 38, 0.85)',
+      bottom: 66,
+      borderColor: 'rgba(56, 189, 248, 0.78)',
+      bgColor: 'rgba(9, 24, 32, 0.76)',
       onPress: () => {
         inputState.jumpQueued = true;
         inputState.jumpHeld = true;
@@ -260,11 +270,11 @@ export const MobileControls: React.FC = () => {
     {
       id: 'hero',
       label: 'HERO',
-      size: 44,
-      right: 14,
+      size: 42,
+      right: 8,
       bottom: 134,
       borderColor: '#34d399',
-      bgColor: 'rgba(6, 40, 28, 0.88)',
+      bgColor: 'rgba(6, 32, 23, 0.8)',
       onPress: () => {
         emitSound('ui-click');
         setCharacterWheelOpen(true);
@@ -277,11 +287,11 @@ export const MobileControls: React.FC = () => {
       id: 'fly',
       label: 'FLY',
       subLabel: isFlying ? 'ON' : undefined,
-      size: 44,
-      right: 72,
+      size: 42,
+      right: 64,
       bottom: 126,
-      borderColor: isFlying ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)',
-      bgColor: isFlying ? 'rgba(14, 116, 144, 0.82)' : 'rgba(10, 22, 28, 0.85)',
+      borderColor: isFlying ? '#38bdf8' : 'rgba(56, 189, 248, 0.58)',
+      bgColor: isFlying ? 'rgba(14, 116, 144, 0.78)' : 'rgba(8, 20, 26, 0.76)',
       onPress: () => {
         inputState.flyToggleQueued = true;
       },
@@ -292,11 +302,11 @@ export const MobileControls: React.FC = () => {
     buttons.push({
       id: 'act',
       label: 'ACT',
-      size: 46,
-      right: 130,
-      bottom: 126,
+      size: 44,
+      right: 122,
+      bottom: 124,
       borderColor: '#4ade80',
-      bgColor: 'rgba(22, 101, 52, 0.9)',
+      bgColor: 'rgba(20, 83, 45, 0.85)',
       onPress: handleActPress,
     });
   }
@@ -310,7 +320,7 @@ export const MobileControls: React.FC = () => {
         pointerEvents: 'none',
       }}
     >
-      {/* Right-Side Upper/Middle Transparent Camera Orbit Drag Zone */}
+      {/* Right-Side Drag-Look Zone (Strictly clear of top minimap & bottom-right button cluster) */}
       <div
         onPointerDown={handleLookPointerDown}
         onPointerMove={handleLookPointerMove}
@@ -319,17 +329,17 @@ export const MobileControls: React.FC = () => {
         aria-label="Camera Orbit Drag Zone"
         style={{
           position: 'absolute',
-          top: 192,
+          top: 195,
           right: 0,
-          width: '52%',
-          bottom: 215,
+          width: '50%',
+          bottom: 220,
           pointerEvents: 'auto',
           touchAction: 'none',
           background: 'transparent',
         }}
       />
 
-      {/* Bottom-Left Free Fire Style Virtual Joystick */}
+      {/* Bottom-Left Free Fire-Style Translucent Tactical Joystick */}
       <div
         ref={joyBaseRef}
         onPointerDown={handleJoyPointerDown}
@@ -339,33 +349,47 @@ export const MobileControls: React.FC = () => {
         aria-label="Movement Joystick"
         style={{
           position: 'absolute',
-          left: 16,
-          bottom: 18,
-          width: 118,
-          height: 118,
+          left: 14,
+          bottom: 16,
+          width: 112,
+          height: 112,
           borderRadius: '50%',
           pointerEvents: 'auto',
           touchAction: 'none',
           background: joyActive
-            ? 'radial-gradient(circle, rgba(16, 185, 129, 0.22), rgba(6, 15, 12, 0.78))'
-            : 'radial-gradient(circle, rgba(16, 185, 129, 0.12), rgba(6, 15, 12, 0.64))',
+            ? 'radial-gradient(circle, rgba(16, 185, 129, 0.2) 0%, rgba(5, 12, 10, 0.65) 75%)'
+            : 'radial-gradient(circle, rgba(16, 185, 129, 0.08) 0%, rgba(5, 12, 10, 0.45) 75%)',
           border: joyActive
-            ? '2px solid rgba(52, 211, 153, 0.75)'
-            : '2px solid rgba(52, 211, 153, 0.4)',
-          boxShadow: '0 6px 24px rgba(0, 0, 0, 0.5)',
+            ? '1.5px solid rgba(245, 196, 81, 0.82)'
+            : '1.5px solid rgba(52, 211, 153, 0.45)',
+          boxShadow: joyActive
+            ? '0 0 22px rgba(16, 185, 129, 0.3), inset 0 0 14px rgba(16, 185, 129, 0.16)'
+            : '0 6px 20px rgba(0, 0, 0, 0.42)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
         }}
       >
+        {/* Subtle Tactical Crosshair Axes */}
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            inset: 14,
+            borderRadius: '50%',
+            border: '1px dashed rgba(212, 168, 67, 0.26)',
+            pointerEvents: 'none',
+          }}
+        />
+        {/* Chamfered Octagonal Thumb Knob */}
         <div
           style={{
-            width: 48,
-            height: 48,
-            borderRadius: '50%',
+            width: 44,
+            height: 44,
+            clipPath: OCTAGON_CLIP,
             transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)`,
-            background: `radial-gradient(circle at 35% 35%, ${hero.emissiveColor}, #065f46)`,
-            border: '2px solid rgba(236, 253, 245, 0.8)',
+            background: `radial-gradient(circle at 35% 35%, ${hero.emissiveColor}, #064e3b)`,
+            border: '1.5px solid rgba(245, 196, 81, 0.85)',
             boxShadow: `0 0 16px ${hero.emissiveColor}66`,
             transition: joyActive ? 'none' : 'transform 120ms ease-out',
             pointerEvents: 'none',
@@ -373,19 +397,26 @@ export const MobileControls: React.FC = () => {
         />
       </div>
 
-      {/* Bottom-Right Ergonomic Circular Action Button Arc */}
+      {/* Bottom-Right Chamfered/Ringed Tactical Action Buttons */}
       <div
         style={{
           position: 'absolute',
-          right: 10,
-          bottom: 14,
+          right: 8,
+          bottom: 12,
           width: 190,
-          height: 192,
+          height: 196,
           pointerEvents: 'none',
         }}
       >
         {buttons.map((btn) => {
           const onCooldown = typeof btn.cooldown === 'number' && btn.cooldown > 0.05;
+          const cdRatio =
+            onCooldown && btn.maxCooldown && btn.maxCooldown > 0
+              ? Math.max(0, Math.min(1, (btn.cooldown ?? 0) / btn.maxCooldown))
+              : 0;
+          const radius = (btn.size - 4) / 2;
+          const circumference = 2 * Math.PI * radius;
+
           return (
             <button
               key={btn.id}
@@ -416,38 +447,74 @@ export const MobileControls: React.FC = () => {
                 pointerEvents: 'auto',
                 touchAction: 'none',
                 cursor: 'pointer',
-                border: `2px solid ${onCooldown ? 'rgba(148, 163, 184, 0.4)' : btn.borderColor}`,
-                background: onCooldown ? 'rgba(10, 15, 20, 0.82)' : btn.bgColor,
+                border: `1.5px solid ${onCooldown ? 'rgba(148, 163, 184, 0.35)' : btn.borderColor}`,
+                background: onCooldown ? 'rgba(6, 11, 13, 0.78)' : btn.bgColor,
                 color: '#f8fafc',
                 boxShadow: onCooldown
-                  ? '0 4px 12px rgba(0,0,0,0.45)'
-                  : `0 4px 16px rgba(0, 0, 0, 0.55), 0 0 12px ${btn.borderColor}44`,
+                  ? '0 4px 10px rgba(0, 0, 0, 0.45)'
+                  : `0 4px 16px rgba(0, 0, 0, 0.55), 0 0 12px ${btn.borderColor}40`,
                 display: 'flex',
-                flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
                 padding: 0,
-                fontWeight: 900,
-                fontSize: btn.label.length > 3 ? 9.5 : 12,
-                letterSpacing: '0.04em',
-                lineHeight: 1,
                 backdropFilter: 'blur(4px)',
                 WebkitBackdropFilter: 'blur(4px)',
               }}
             >
-              {onCooldown ? (
-                <span style={{ color: '#fde047', fontSize: 11 }}>
-                  {btn.cooldown?.toFixed(1)}
-                </span>
-              ) : (
-                <>
-                  <span>{btn.label}</span>
-                  {btn.subLabel && (
-                    <span style={{ fontSize: 8, color: '#bae6fd', marginTop: 2 }}>
-                      {btn.subLabel}
-                    </span>
-                  )}
-                </>
+              {/* Inner Chamfered Octagonal Core */}
+              <div
+                style={{
+                  width: btn.size - 10,
+                  height: btn.size - 10,
+                  clipPath: OCTAGON_CLIP,
+                  background: 'rgba(4, 9, 8, 0.45)',
+                  border: `1px solid ${onCooldown ? 'rgba(148,163,184,0.2)' : 'rgba(212, 168, 67, 0.35)'}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontWeight: 900,
+                  fontSize: btn.label.length > 3 ? 9 : 12,
+                  letterSpacing: '0.04em',
+                  lineHeight: 1,
+                }}
+              >
+                {onCooldown ? (
+                  <span style={{ color: '#fde68a', fontSize: 11 }}>{btn.cooldown?.toFixed(1)}</span>
+                ) : (
+                  <>
+                    <span>{btn.label}</span>
+                    {btn.subLabel && (
+                      <span style={{ fontSize: 7.5, color: '#7dd3fc', marginTop: 2 }}>{btn.subLabel}</span>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Outer Cooldown Sweep Ring */}
+              {onCooldown && (
+                <svg
+                  width={btn.size}
+                  height={btn.size}
+                  viewBox={`0 0 ${btn.size} ${btn.size}`}
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    transform: 'rotate(-90deg)',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <circle
+                    cx={btn.size / 2}
+                    cy={btn.size / 2}
+                    r={radius}
+                    fill="none"
+                    stroke="#f5c451"
+                    strokeWidth={2.5}
+                    strokeDasharray={circumference}
+                    strokeDashoffset={circumference * (1 - cdRatio)}
+                  />
+                </svg>
               )}
             </button>
           );

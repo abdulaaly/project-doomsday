@@ -1,3 +1,19 @@
+:root {
+  --font-display: 'Cinzel', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  --font-tactical: 'Rajdhani', 'Bahnschrift', 'DIN Alternate', 'Segoe UI', system-ui, sans-serif;
+  --obsidian-void: #040708;
+  --obsidian-panel: #091210;
+  --obsidian-steel: #14221d;
+  --emerald-core: #10b981;
+  --emerald-bright: #34d399;
+  --emerald-mist: #a7f3d0;
+  --gold-imperial: #d4a843;
+  --gold-bright: #f5c451;
+  --crimson-alert: #ef4444;
+  --ink-primary: #ecf5f0;
+  --ink-muted: #93a89e;
+}
+
 *,
 *::before,
 *::after {
@@ -12,17 +28,99 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background-color: #05080b;
-  color: #f3f7f4;
-  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--obsidian-void);
+  color: var(--ink-primary);
+  font-family: var(--font-tactical);
+  font-variant-numeric: tabular-nums;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
 
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-tactical {
+  font-family: var(--font-tactical);
+}
+
+/* Latverian Chamfer Geometries */
+.latverian-chamfer-lg {
+  clip-path: polygon(
+    14px 0,
+    calc(100% - 14px) 0,
+    100% 14px,
+    100% calc(100% - 14px),
+    calc(100% - 14px) 100%,
+    14px 100%,
+    0 calc(100% - 14px),
+    0 14px
+  );
+}
+
+.latverian-chamfer-md {
+  clip-path: polygon(
+    10px 0,
+    calc(100% - 10px) 0,
+    100% 10px,
+    100% calc(100% - 10px),
+    calc(100% - 10px) 100%,
+    10px 100%,
+    0 calc(100% - 10px),
+    0 10px
+  );
+}
+
+.latverian-chamfer-sm {
+  clip-path: polygon(
+    6px 0,
+    calc(100% - 6px) 0,
+    100% 6px,
+    100% calc(100% - 6px),
+    calc(100% - 6px) 100%,
+    6px 100%,
+    0 calc(100% - 6px),
+    0 6px
+  );
+}
+
+.latverian-slant {
+  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+}
+
+.latverian-octagon {
+  clip-path: polygon(
+    29% 0%,
+    71% 0%,
+    100% 29%,
+    100% 71%,
+    71% 100%,
+    29% 100%,
+    0% 71%,
+    0% 29%
+  );
+}
+
+.latverian-scanlines {
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.018) 0px,
+    rgba(255, 255, 255, 0.018) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+button:focus-visible {
+  outline: 2px solid var(--gold-bright);
+  outline-offset: 2px;
+}
+
 @keyframes pulseGlow {
-  0%, 100% {
-    opacity: 0.75;
+  0%,
+  100% {
+    opacity: 0.78;
     transform: scale(1);
   }
   50% {
@@ -31,6 +129,58 @@ body,
   }
 }
 
+@keyframes comboPop {
+  0% {
+    opacity: 0.4;
+    transform: translateX(18px) scale(1.22);
+  }
+  45% {
+    opacity: 1;
+    transform: translateX(-2px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes sweepPulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+@keyframes letterboxReveal {
+  0% {
+    opacity: 0;
+    letter-spacing: 0.28em;
+  }
+  100% {
+    opacity: 1;
+    letter-spacing: 0.16em;
+  }
+}
+
 .doomsday-pulse {
   animation: pulseGlow 2.4s ease-in-out infinite;
+}
+
+.doomsday-combo-pop {
+  animation: comboPop 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.doomsday-letterbox-title {
+  animation: letterboxReveal 420ms ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doomsday-pulse,
+  .doomsday-combo-pop,
+  .doomsday-letterbox-title {
+    animation: none !important;
+  }
 }

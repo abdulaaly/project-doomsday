@@ -1,9 +1,17 @@
 {
-  "version": 1,
+  "version": 2,
   "models": {
-    "heroes": {},
-    "enemies": {},
-    "world": {}
+    "heroes": {
+      "doom": "/models/heroes/doom.glb",
+      "thor": "/models/heroes/thor.glb",
+      "magneto": "/models/heroes/magneto.glb"
+    },
+    "enemies": {
+      "doombot": "/models/enemies/doombot.glb"
+    },
+    "world": {
+      "doom_throne": "/models/world/doom_throne.glb"
+    }
   },
   "audio": {}
 }
