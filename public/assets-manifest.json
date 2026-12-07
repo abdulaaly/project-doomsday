@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "models": {
+    "heroes": {},
+    "enemies": {},
+    "world": {}
+  },
+  "audio": {}
+}
