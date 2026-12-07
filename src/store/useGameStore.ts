@@ -3,6 +3,7 @@ import { CHARACTERS } from '../data/characters';
 import { MISSIONS } from '../data/missions';
 import type {
   BossState,
+  CinematicState,
   GameScreen,
   HeroId,
   MissionId,
@@ -38,6 +39,10 @@ export interface GameState {
   muted: boolean;
   bannerText: string | null;
   score: number;
+  comboCount: number;
+  comboTimer: number;
+  hitStopTimer: number;
+  cinematic: CinematicState | null;
 
   setScreen: (screen: GameScreen) => void;
   setQuality: (quality: QualityPreset) => void;
@@ -64,6 +69,13 @@ export interface GameState {
   toggleMute: () => void;
   setBanner: (text: string | null) => void;
   addScore: (points: number) => void;
+  registerHitCombo: () => void;
+  tickCombo: (deltaSec: number) => void;
+  triggerHitStop: (seconds: number) => void;
+  tickHitStop: (deltaSec: number) => boolean;
+  startCinematic: (cinematic: CinematicState) => void;
+  tickCinematic: (deltaSec: number) => void;
+  endCinematic: () => void;
   resetRun: () => void;
 }
 
@@ -123,6 +135,10 @@ export const useGameStore = create<GameState>((set, get) => ({
   muted: false,
   bannerText: null,
   score: 0,
+  comboCount: 0,
+  comboTimer: 0,
+  hitStopTimer: 0,
+  cinematic: null,
 
   setScreen: (screen) => set({ screen }),
   setQuality: (quality) => set({ quality }),
@@ -215,6 +231,39 @@ export const useGameStore = create<GameState>((set, get) => ({
           ? [102, 1.5, 8]
           : [0, 1.5, 102];
 
+    const cinematicIntro: CinematicState | null =
+      missionId === 'throne-clash'
+        ? {
+            active: true,
+            title: 'THE THRONE ROOM CLASH',
+            subtitle: 'Victor von Doom awaits on the Emerald Dais',
+            lookAt: [0, 2.8, -108],
+            cameraPos: [7.5, 5.8, -93],
+            remainingSec: 2.3,
+            durationSec: 2.3,
+          }
+        : missionId === 'he-is-extinction'
+          ? {
+              active: true,
+              title: 'HE IS EXTINCTION',
+              subtitle: 'Shatter Doom’s Mask Resonance & Rift Anchors',
+              lookAt: [102, 2.4, 8],
+              cameraPos: [88, 6.4, 18],
+              remainingSec: 2.3,
+              durationSec: 2.3,
+            }
+          : missionId === 'incursion-climax'
+            ? {
+                active: true,
+                title: 'THE INCURSION CLIMAX',
+                subtitle: 'Colliding Earths Convergence',
+                lookAt: [0, 2.8, 102],
+                cameraPos: [-8, 7.0, 86],
+                remainingSec: 2.3,
+                durationSec: 2.3,
+              }
+            : null;
+
     set((state) => ({
       activeMission: missionId,
       missionStatuses: {
@@ -224,6 +273,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       missionWave: def.totalWaves ? 1 : 0,
       enemiesRemaining: missionId === 'doombot-swarm' ? 5 : 0,
       riftAnchorsRemaining: def.riftAnchors ?? 0,
+      cinematic: cinematicIntro,
       bossState: def.hasBoss
         ? {
             active: true,
@@ -303,6 +353,41 @@ export const useGameStore = create<GameState>((set, get) => ({
   setBanner: (bannerText) => set({ bannerText }),
   addScore: (points) => set((state) => ({ score: state.score + points })),
 
+  registerHitCombo: () =>
+    set((state) => ({
+      comboCount: state.comboCount + 1,
+      comboTimer: 3.0,
+    })),
+
+  tickCombo: (deltaSec) =>
+    set((state) => {
+      if (state.comboTimer <= 0 && state.comboCount === 0) return state;
+      const next = Math.max(0, state.comboTimer - deltaSec);
+      return next === 0 ? { comboTimer: 0, comboCount: 0 } : { comboTimer: next };
+    }),
+
+  triggerHitStop: (seconds) =>
+    set((state) => ({ hitStopTimer: Math.max(state.hitStopTimer, seconds) })),
+
+  tickHitStop: (deltaSec) => {
+    const cur = get().hitStopTimer;
+    if (cur <= 0) return false;
+    set({ hitStopTimer: Math.max(0, cur - deltaSec) });
+    return true;
+  },
+
+  startCinematic: (cinematic) => set({ cinematic }),
+
+  tickCinematic: (deltaSec) =>
+    set((state) => {
+      if (!state.cinematic) return state;
+      const remaining = state.cinematic.remainingSec - deltaSec;
+      if (remaining <= 0) return { cinematic: null };
+      return { cinematic: { ...state.cinematic, remainingSec: remaining } };
+    }),
+
+  endCinematic: () => set({ cinematic: null }),
+
   resetRun: () => {
     const hero = CHARACTERS.thor;
     set({
@@ -332,6 +417,10 @@ export const useGameStore = create<GameState>((set, get) => ({
       bossState: initialBossState(),
       bannerText: 'ENTER A GLOWING MISSION BEACON TO BEGIN',
       score: 0,
+      comboCount: 0,
+      comboTimer: 0,
+      hitStopTimer: 0,
+      cinematic: null,
     });
   },
 }));

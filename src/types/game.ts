@@ -75,10 +75,35 @@ export interface AssetsManifest {
   models: {
     heroes: Partial<Record<HeroId, string>>;
     enemies: Partial<Record<'doombot' | 'sentinel', string>>;
-    world: Partial<Record<'doom_castle' | 'debris', string>>;
+    world: Partial<Record<'doom_castle' | 'doom_throne' | 'debris', string>>;
   };
   audio: Record<string, string>;
 }
+
+export interface DamageNumberEvent {
+  amount: number;
+  position: [number, number, number];
+  color: string;
+  isCrit?: boolean;
+  isShield?: boolean;
+}
+
+export interface CinematicState {
+  active: boolean;
+  title: string;
+  subtitle: string;
+  lookAt: [number, number, number];
+  cameraPos: [number, number, number];
+  remainingSec: number;
+  durationSec: number;
+}
+
+export type VoiceCue =
+  | 'voice-doom-intro'
+  | 'voice-thor-strike'
+  | 'voice-magneto-extinction'
+  | 'voice-doom-phase'
+  | 'voice-victory';
 
 export type VfxKind =
   | 'burst'
@@ -117,7 +142,7 @@ export type SoundCue =
 
 export interface TargetableEntity {
   id: string;
-  kind: 'doombot' | 'sentinel' | 'boss-doom' | 'rift-anchor';
+  kind: 'doombot' | 'sentinel' | 'boss-doom' | 'rift-anchor' | 'metal-crate';
   position: [number, number, number];
   radius: number;
   applyDamage: (amount: number, shieldBreakMultiplier?: number, knockbackDir?: [number, number, number], isPull?: boolean) => void;

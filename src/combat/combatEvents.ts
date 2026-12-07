@@ -1,9 +1,17 @@
-import type { SoundCue, TargetableEntity, VfxSpawnEvent } from '../types/game';
+import type {
+  DamageNumberEvent,
+  SoundCue,
+  TargetableEntity,
+  VfxSpawnEvent,
+  VoiceCue,
+} from '../types/game';
 
 type Listener<T> = (payload: T) => void;
 
 const vfxListeners = new Set<Listener<VfxSpawnEvent>>();
 const soundListeners = new Set<Listener<SoundCue>>();
+const voiceListeners = new Set<Listener<VoiceCue>>();
+const damageNumberListeners = new Set<Listener<DamageNumberEvent>>();
 const targetRegistry = new Map<string, TargetableEntity>();
 
 export function subscribeVfx(listener: Listener<VfxSpawnEvent>): () => void {
@@ -26,6 +34,28 @@ export function subscribeSound(listener: Listener<SoundCue>): () => void {
 
 export function emitSound(cue: SoundCue): void {
   soundListeners.forEach((fn) => fn(cue));
+}
+
+export function subscribeVoice(listener: Listener<VoiceCue>): () => void {
+  voiceListeners.add(listener);
+  return () => {
+    voiceListeners.delete(listener);
+  };
+}
+
+export function emitVoice(cue: VoiceCue): void {
+  voiceListeners.forEach((fn) => fn(cue));
+}
+
+export function subscribeDamageNumber(listener: Listener<DamageNumberEvent>): () => void {
+  damageNumberListeners.add(listener);
+  return () => {
+    damageNumberListeners.delete(listener);
+  };
+}
+
+export function emitDamageNumber(event: DamageNumberEvent): void {
+  damageNumberListeners.forEach((fn) => fn(event));
 }
 
 export function registerTargetable(entity: TargetableEntity): () => void {
